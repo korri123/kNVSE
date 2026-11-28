@@ -25,6 +25,17 @@ namespace
             return nullptr;
         return &kExtraItem->additiveMetadata;
     }
+
+    // The multiplier SetAnimAdditiveInterpsWeightMult gave the sequence's interpolator, 1 if none
+    float GetWeightMult(const NiControllerSequence* sequence, const NiInterpolator* interpolator)
+    {
+        const auto* sequenceExtraData = SequenceExtraDatas::Get(sequence);
+        if (!sequenceExtraData)
+            return 1.0f;
+        const auto& mults = sequenceExtraData->additiveWeightMults;
+        const auto iter = std::ranges::find(mults, interpolator, &std::pair<const NiInterpolator*, float>::first);
+        return iter != mults.end() ? iter->second : 1.0f;
+    }
 }
 
 void AdditiveManager::MarkInterpolatorsAsAdditive(const NiControllerSequence* additiveSequence)
@@ -81,6 +92,7 @@ void AdditiveManager::AddReferencePoseTransforms(NiControllerSequence* additiveS
             extraInterpItem.isAdditive = true;
             extraInterpItem.additiveMetadata.refTransform = refTransform;
             extraInterpItem.additiveMetadata.ignorePriorities = ignorePriorities;
+            extraInterpItem.additiveMetadata.weightMultiplier = GetWeightMult(additiveSequence, additiveInterp);
         }
     }
 }
@@ -135,15 +147,6 @@ bool AdditiveManager::IsAdditiveSequence(const NiControllerSequence* sequence)
     return sequenceExtraData->additiveMetadata.has_value();
 }
 
-void AdditiveManager::RemoveAdditiveTransformsFlags(NiControllerSequence* sequence)
-{
-    for (auto& item : sequence->GetControlledBlocks())
-    {
-        if (item.m_pkBlendInterp)
-            item.m_pkBlendInterp->SetHasAdditiveTransforms(false);
-    }
-}
-
 bool AdditiveManager::IsAdditiveInterpolator(kBlendInterpolatorExtraData* extraData, NiInterpolator* interpolator)
 {
     if (!extraData)
@@ -151,8 +154,17 @@ bool AdditiveManager::IsAdditiveInterpolator(kBlendInterpolatorExtraData* extraD
     return ::IsAdditiveInterpolator(extraData, interpolator);
 }
 
-void AdditiveManager::SetAdditiveInterpWeightMult(NiObjectNET* target, NiInterpolator* interpolator, float weightMult)
+void AdditiveManager::SetAdditiveInterpWeightMult(NiControllerSequence* sequence, NiObjectNET* target, NiInterpolator* interpolator, float weightMult)
 {
+    // Kept with the sequence, so that it applies whenever the sequence attaches (AddReferencePoseTransforms)
+    auto* sequenceExtraData = SequenceExtraDatas::GetOrCreate(sequence);
+    if (!sequenceExtraData)
+        return;
+    auto& mults = sequenceExtraData->additiveWeightMults;
+    if (const auto iter = std::ranges::find(mults, interpolator, &std::pair<const NiInterpolator*, float>::first); iter != mults.end())
+        iter->second = weightMult;
+    else
+        mults.emplace_back(interpolator, weightMult);
     auto* extraData = kBlendInterpolatorExtraData::GetOrCreate(target);
     if (auto* metadata = GetAdditiveInterpMetadata(extraData, interpolator); metadata)
     {

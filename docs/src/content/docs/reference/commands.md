@@ -169,8 +169,9 @@ kNVSEReset
 ```
 
 Console command for animators. Registers every override file again and reloads every KF from disk when it next plays,
-so edited KFs can be tested without restarting the game. The player's animations restart if one of them was an
-override. Calling it from a script prints a warning to the console: it is meant for the console only.
+so edited KFs can be tested without restarting the game. Sets registered by scripts and plugins are kept. The player's
+animations restart if one of them was an override. Calling it from a script prints a warning to the console: it is
+meant for the console only.
 
 ### RegisterCustomAnimGroup
 
@@ -426,7 +427,8 @@ ref.SetAnimAdditiveInterpsWeightMult animSequencePath:string rootNodeName:string
 ```
 
 Scales how strongly an additive KF moves the bone `rootNodeName`. With `recursive` `1` it applies to every bone under
-it as well. The KF must already be additive. Returns `0` if the bone isn't found.
+it as well. The KF must already be additive. The multiplier stays with the actor's KF and applies to every later play
+of it, including one started after the call. Returns `0` if the bone isn't found.
 
 ```
 playerRef.SetAnimAdditiveInterpsWeightMult "characters\_male\mymod\breathing.kf" "Bip01 L UpperArm" 0.5 1

@@ -40,6 +40,7 @@ void kBlendInterpolatorExtraData::Destroy(bool freeMem)
     this->items.~vector();
     this->weaponHandBlend.~unique_ptr();
     this->parentSwitch.~unique_ptr();
+    this->anchor.~unique_ptr();
     ThisStdCall(0xA7B300, this);
     if ((freeMem & 1) != 0)
         NiDelete(this);
@@ -57,7 +58,12 @@ kBlendInterpolatorExtraData* kBlendInterpolatorExtraData::Create()
     new(&extraData->items) std::vector<kBlendInterpItem>();
     new(&extraData->weaponHandBlend) std::unique_ptr<WeaponHandBlend::NodeData>();
     new(&extraData->parentSwitch) std::unique_ptr<WeaponParentSwitch::NodeState>();
+    new(&extraData->anchor) std::unique_ptr<Anchors::NodeData>();
     // NiNew does not run constructors
+    extraData->target = nullptr;
+    extraData->owner = nullptr;
+    extraData->unsmoothedUpdate = false;
+    extraData->attachedItems = 0;
     extraData->accumRootChild = false;
     extraData->hasComputedRotate = false;
     PopulateVtable(extraData);
@@ -362,7 +368,11 @@ namespace
         g_activeSequences.clear();
         for (auto* sequence : manager->m_kActiveSequences)
         {
-            if (auto* extraData = SequenceExtraDatas::Get(sequence); extraData && extraData->startInReloadTargets)
+            // The engine starts the sections' sequences again itself. Those of scripts (PlayAnimationPath, additive
+            // sequences started with ActivateAnim) are started here, unless they were being stopped.
+            auto* extraData = SequenceExtraDatas::Get(sequence);
+            if (extraData && (extraData->startInReloadTargets
+                || (extraData->additiveMetadata && sequence->m_eState != NiControllerSequence::EASEOUT)))
                 g_activeSequences.emplace_back(sequence);
         }
         
@@ -382,7 +392,7 @@ namespace
         for (auto* sequence : g_activeSequences)
         {
             if (sequence->m_eState == NiControllerSequence::INACTIVE)
-                animData->controllerManager->ActivateSequence(sequence, 0, false, 1.0f, 0.0f, nullptr);
+                animData->controllerManager->ActivateSequence(sequence, 0, false, sequence->m_fSeqWeight, 0.0f, nullptr);
         }
         g_activeSequences.clear();
         

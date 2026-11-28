@@ -652,7 +652,7 @@ namespace AllowAttackKey
 	template <UInt32* Address>
 	AnimAction __fastcall ReloadAnimActionHook(Actor* actor)
 	{
-		if (HasAllowAttackKeyPassed())
+		if (actor == PlayerCharacter::GetSingleton() && HasAllowAttackKeyPassed())
 			return kAnimAction_Attack;
 		return ThisStdCall<AnimAction>(*Address, actor);
 	}
@@ -1470,15 +1470,6 @@ void ApplyHooks()
 	SequenceExtraDatas::WriteHooks();
 	
 	JIPFixes::Init();
-	
-	// fix extra data loading
-	WriteRelCall(0x9F2ABB, INLINE_HOOK(void, __fastcall, PatrolActorPackageData* obj)
-	{
-		if (!obj->pActor)
-			return;
-		ThisStdCall<void*>(0x5D43C0, obj);
-	}));
-	
 }
 
 namespace

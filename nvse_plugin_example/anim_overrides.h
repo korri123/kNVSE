@@ -88,6 +88,9 @@ struct SavedAnims
 	bool pollCondition = false;
 	bool matchBaseGroupId = false;
 	bool hasTransitionAnims = false;
+	// Registered by a script command or another plugin, not read from the override folders: kept when they are read
+	// again (Overrides::CollectScriptedSets), since those scripts run once per game load.
+	bool fromScript = false;
 	bool hasPartialReload = false;
 	bool hasAmmoSwap = false;
 	// Disabled by a script command, or replaced by a copy with another condition.
@@ -132,6 +135,9 @@ namespace Overrides
 		bool keepCondition = false;
 		// Where the files come from. The sets made from them keep it.
 		const OverrideOrigin* origin = nullptr;
+		// Registered by a script command or another plugin (SavedAnims::fromScript). Implied by a Script or Plugin origin;
+		// set for copies of other sets made by script (CopyForm).
+		bool fromScript = false;
 	};
 
 	// Returns the origin of that name, creating it on first use (with the kind and JSON file given then). Lives until
@@ -153,6 +159,16 @@ namespace Overrides
 		bool firstPerson = false;
 	};
 
+	// The files of one set with what they were registered under, to register them again as one batch
+	struct Batch
+	{
+		Source source;
+		std::vector<File> files;
+		bool disabled = false;
+		// Keeps a lambda condition's variables alive while no set holds its script (between Clear and RegisterAgain)
+		LambdaVariableContext conditionContext = nullptr;
+	};
+
 	// Registers the files as one batch. Files of the same group and subfolder condition become the variants of one set
 	// (never of a set registered earlier). A file that is already registered is enabled again and its set moves to the
 	// top of its stack. If the source's condition differs and it does not keep conditions, a copy of the set with that
@@ -165,6 +181,11 @@ namespace Overrides
 	bool CopyForm(UInt32 fromFormId, UInt32 toFormId);
 	// Drops every set (kNVSEReset). The per-actor states must already have released their pointers to the sets.
 	void Clear();
+	// The sets registered by script commands and plugins (SavedAnims::fromScript), oldest first, to register again after
+	// Clear and the override files: their scripts run once per game load.
+	std::vector<Batch> CollectScriptedSets();
+	// Registers each batch, then disables those that were disabled.
+	void RegisterAgain(std::span<const Batch> batches);
 
 	// True if any set was ever registered for the group in that point of view. Lock-free.
 	bool HasGroup(bool firstPerson, UInt16 groupId);

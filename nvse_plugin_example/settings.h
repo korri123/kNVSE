@@ -100,8 +100,13 @@ namespace Settings
 
     // Reads kNVSE.ini, adds the keys it lacks (with their defaults and comments) and saves it. At load, before any hook
     void Load();
-    // Writes the values changed since the last Load or Save to kNVSE.ini. Whether it succeeded
+    // Writes the values the menu changed (MarkEdited) since the last Load or Save to kNVSE.ini; values set by script
+    // commands (SetkNVSESetting) last for the session. Whether it succeeded
     bool Save();
+    // The menu changed the setting: Save writes it
+    void MarkEdited(const Setting& setting);
+    // Whether the menu changed the setting this session
+    bool WasEdited(const Setting& setting);
 
     double GetNumber(const Setting& setting);
     std::string GetText(const Setting& setting);

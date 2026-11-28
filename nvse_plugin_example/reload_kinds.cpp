@@ -48,11 +48,16 @@ namespace ReloadKinds
 		using PlayerPlainReload = PlayerReload<0>;
 		using PlayerLoopingReload = PlayerReload<1>;
 
-		// Actor::Reload looking the equipped ammo up in the NPC's inventory, before anything changes the clip
+		// Actor::Reload looking the equipped ammo up in the NPC's inventory, before anything changes the clip. The combat
+		// AI asks for a reload now (type 2) every update while in cover: a reload in progress keeps its kind (a looping
+		// reload's later rounds would count as partial, its clip holding the rounds loaded so far).
 		UInt32 g_actorAmmoItem = 0x4D0650; // InventoryChanges::GetInventoryItem
 		void* __fastcall ActorReloadAmmoItemHook(void* inventoryChanges, void*, TESForm* ammo, UInt32 arg)
 		{
-			OnReload(GET_CALLER_VAR(Actor*, -0x58), ammo, GET_CALLER_VAR(UInt32, 0xC));
+			auto* actor = GET_CALLER_VAR(Actor*, -0x58);
+			const auto reloadType = GET_CALLER_VAR(UInt32, 0xC);
+			if (reloadType != 2 || !actor->IsAnimActionReload())
+				OnReload(actor, ammo, reloadType);
 			return ThisStdCall<void*>(g_actorAmmoItem, inventoryChanges, ammo, arg);
 		}
 

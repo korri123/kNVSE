@@ -247,6 +247,7 @@ namespace
 		}
 		// The copy takes the original's place, with the user's choices for it.
 		replacement->origin = set->origin;
+		replacement->fromScript = set->fromScript;
 		replacement->sequence = set->sequence;
 		replacement->formRank = set->formRank;
 		replacement->formDisabled.store(set->formDisabled.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -429,6 +430,8 @@ size_t Overrides::Register(const Source& source, std::span<const File> files, bo
 				stack = &map[source.identifier].stacks[groupId];
 			auto* set = stack->sets.emplace_back(std::make_unique<SavedAnims>()).get();
 			set->origin = source.origin;
+			set->fromScript = source.fromScript || (source.origin
+				&& (source.origin->kind == OverrideOrigin::Kind::Script || source.origin->kind == OverrideOrigin::Kind::Plugin));
 			ApplyFormPrefs(*set, formPrefs.IsEmpty() ? nullptr : &formPrefs);
 			set->sequence = ++s_sequence;
 			touchedStacks.push_back(stack);
@@ -506,14 +509,33 @@ bool Overrides::DisableForm(UInt32 formId)
 	return found;
 }
 
+namespace
+{
+	// A batch that registers the set's files for the identifier as one set, under the set's conditions. Under the lock.
+	Overrides::Batch MakeBatch(const SavedAnims& set, UInt32 identifier, bool isModIndex, bool firstPerson)
+	{
+		Overrides::Batch batch;
+		batch.source = {
+			.identifier = identifier,
+			.isModIndex = isModIndex,
+			.conditionScript = set.conditionScript.load(std::memory_order_relaxed),
+			.conditionText = set.conditionScriptText,
+			.pollCondition = set.pollCondition,
+			.matchBaseGroupId = set.matchBaseGroupId,
+			.origin = set.origin,
+			.fromScript = set.fromScript,
+		};
+		for (const auto& anim : set.anims)
+			batch.files.push_back({ anim.path, firstPerson });
+		if (!set.additiveAnimPath.empty())
+			batch.files.push_back({ set.additiveAnimPath, firstPerson });
+		return batch;
+	}
+}
+
 bool Overrides::CopyForm(UInt32 fromFormId, UInt32 toFormId)
 {
 	// A set of the form is registered as one batch for the other, so its files stay the variants of one set.
-	struct Batch
-	{
-		Source source;
-		std::vector<File> files;
-	};
 	std::vector<Batch> batches;
 	{
 		std::shared_lock lock(s_mutex);
@@ -527,20 +549,8 @@ bool Overrides::CopyForm(UInt32 fromFormId, UInt32 toFormId)
 			{
 				for (const auto& set : stack.sets)
 				{
-					auto& batch = batches.emplace_back();
-					batch.source = {
-						.identifier = toFormId,
-						.isModIndex = false,
-						.conditionScript = set->conditionScript.load(std::memory_order_relaxed),
-						.conditionText = set->conditionScriptText,
-						.pollCondition = set->pollCondition,
-						.matchBaseGroupId = set->matchBaseGroupId,
-						.origin = set->origin,
-					};
-					for (const auto& anim : set->anims)
-						batch.files.push_back({ anim.path, firstPerson });
-					if (!set->additiveAnimPath.empty())
-						batch.files.push_back({ set->additiveAnimPath, firstPerson });
+					auto& batch = batches.emplace_back(MakeBatch(*set, toFormId, false, firstPerson));
+					batch.source.fromScript = true;
 				}
 			}
 		}
@@ -549,6 +559,51 @@ bool Overrides::CopyForm(UInt32 fromFormId, UInt32 toFormId)
 	for (const auto& batch : batches)
 		applied += Register(batch.source, batch.files);
 	return applied != 0;
+}
+
+std::vector<Overrides::Batch> Overrides::CollectScriptedSets()
+{
+	struct Collected
+	{
+		UInt32 sequence;
+		Batch batch;
+	};
+	std::vector<Collected> collected;
+	{
+		std::shared_lock lock(s_mutex);
+		ForEachStack([&](SetStack& stack, UInt32 identifier, bool isModIndex, bool firstPerson, UInt16)
+		{
+			for (const auto& set : stack.sets)
+			{
+				if (!set->fromScript)
+					continue;
+				auto& entry = collected.emplace_back(set->sequence, MakeBatch(*set, identifier, isModIndex, firstPerson));
+				entry.batch.disabled = set->disabled.load(std::memory_order_relaxed);
+				// A text condition is compiled again from its text; a script given by the command is kept alive.
+				if (entry.batch.source.conditionText.empty())
+					entry.batch.conditionContext = LambdaVariableContext(entry.batch.source.conditionScript);
+				else
+					entry.batch.source.conditionScript = nullptr;
+			}
+		});
+	}
+	// In registration order, so that the stacks come out in the order they had
+	std::ranges::sort(collected, {}, &Collected::sequence);
+	std::vector<Batch> batches;
+	batches.reserve(collected.size());
+	for (auto& entry : collected)
+		batches.push_back(std::move(entry.batch));
+	return batches;
+}
+
+void Overrides::RegisterAgain(std::span<const Batch> batches)
+{
+	for (const auto& batch : batches)
+	{
+		Register(batch.source, batch.files);
+		if (batch.disabled)
+			Register(batch.source, batch.files, false);
+	}
 }
 
 void Overrides::Clear()

@@ -128,8 +128,6 @@ AnimTime::~AnimTime()
 	if ((player != Player::ScriptToEnd && player != Player::AdditiveOverlay)
 		|| anim->m_eState == NiControllerSequence::EASEOUT || anim->m_eState == NiControllerSequence::TRANSSOURCE)
 		return;
-	if (player == Player::ScriptToEnd && AdditiveManager::IsAdditiveSequence(anim))
-		AdditiveManager::RemoveAdditiveTransformsFlags(anim);
 	anim->Deactivate(anim->GetEaseOutTime(), false);
 }
 
@@ -643,7 +641,7 @@ bool Cmd_PlayAnimationPath_Execute(COMMAND_ARGS)
 	QueueScriptAnimOperation(pActor, result, [uiFormId, sPath, bIsFirstPerson]
 	{
 		auto* actor = static_cast<Actor*>(LookupFormByID(uiFormId));
-		if (!actor->IsActor())
+		if (!actor || !actor->IsActor())
 			return 0.0;
 		auto* animData = GetAnimData(actor, bIsFirstPerson);
 		if (!animData)
@@ -692,18 +690,22 @@ void ReloadOverrideFiles()
 		TextKeys::ClearTables();
 	}
 	// Every Animation releases its override sequences and its references to sets, and the KFs lose their last uses.
+	// The sets of script commands and plugins are registered again after the files: their scripts run once per load.
+	auto scriptedSets = Overrides::CollectScriptedSets();
 	Overrides::UnloadAll();
 	KFLoader::ReleaseAll();
 	Overrides::Clear();
 	LoadFileAnimPaths();
+	Overrides::RegisterAgain(scriptedSets);
 	Overrides::CompileConditions();
 
 	if (refresh)
 		player->RestartAnims();
 }
 
-// Registers the override files again and re-reads every KF from disk when it next plays (for animators: files changed
-// while the game runs). Main thread, from the console. The other threads must not be picking animations.
+// Registers the override files again (keeping the sets scripts registered) and re-reads every KF from disk when it next
+// plays (for animators: files changed while the game runs). Main thread, from the console. The other threads must not
+// be picking animations.
 bool Cmd_kNVSEReset_Execute(COMMAND_ARGS)
 {
 	ReloadOverrideFiles();
@@ -1036,6 +1038,14 @@ bool CopyAnimationsToForm(TESForm* fromForm, TESForm* toForm)
 	return Overrides::CopyForm(fromForm->refID, toForm->refID);
 }
 
+// A KF's text keys were changed (shared by every clone of it): whatever read them reads them again
+static void OnAnimTextKeysChanged(const NiControllerSequence& anim)
+{
+	TextKeys::Forget(anim);
+	SpawnKeys::OnTextKeysChanged(anim);
+	BlendCurves::OnTextKeysChanged(anim);
+}
+
 void CreateCommands(NVSECommandBuilder& builder)
 {
 	const auto getAnimBySequenceTypeParams = {
@@ -1222,13 +1232,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 		}
 
 		NiFixedArray<NiTextKey> newKeyArray(textKeyVector);
-		// The keys are the KF's, shared by every clone of it: whatever read them reads them again
-		const auto keysReplaced = [anim]
-		{
-			TextKeys::Forget(*anim);
-			SpawnKeys::OnTextKeysChanged(*anim);
-			BlendCurves::OnTextKeysChanged(*anim);
-		};
+		const auto keysReplaced = [anim] { OnAnimTextKeysChanged(*anim); };
 
 		if (!anim->animGroup) 
 		{
@@ -1452,8 +1456,6 @@ void CreateCommands(NVSECommandBuilder& builder)
 				else
 					actualEaseOutTime = 0.0f;
 			}
-			if (AdditiveManager::IsAdditiveSequence(anim))
-				AdditiveManager::RemoveAdditiveTransformsFlags(anim);
 			auto* manager = anim->m_pkOwner;
 			const bool deactivated = manager->DeactivateSequence(anim, actualEaseOutTime);
 			AnimSwitch::Current(GetAnimDataForAnim(actor, anim)).Add(anim);
@@ -1905,6 +1907,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 		if (!textKeyData)
 			return true;
 		textKeyData->AddKey(textKey, time);
+		OnAnimTextKeysChanged(*anim);
 		*result = 1;
 		return true;
 	});
@@ -1925,6 +1928,8 @@ void CreateCommands(NVSECommandBuilder& builder)
 		if (!textKeyData)
 			return true;
 		*result = textKeyData->RemoveKey(index);
+		if (*result)
+			OnAnimTextKeysChanged(*anim);
 		return true;
 	});
 
@@ -2099,6 +2104,8 @@ void CreateCommands(NVSECommandBuilder& builder)
 		if (!thisObj)
 			return true;
 		auto* actor = DYNAMIC_CAST(thisObj, TESObjectREFR, Actor);
+		if (!actor)
+			return true;
 		const auto actorId = actor->refID;
 		
 		const auto sAnimPath = std::string(animPath.str());
@@ -2291,7 +2298,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 			const auto setNodeWeightMult = [&](this auto& self, NiAVObject* node) -> void
 			{
 				if (auto* block = anim->GetControlledBlock(node->m_pcName))
-					AdditiveManager::SetAdditiveInterpWeightMult(node, block->m_spInterpolator, weight);
+					AdditiveManager::SetAdditiveInterpWeightMult(anim, node, block->m_spInterpolator, weight);
 				if (recursive)
 				{
 					if (auto* niNode = node->GetAsNiNode())
@@ -2399,8 +2406,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 		*result = 0;
 		sv::stack_string<0x400> sequenceName;
 		UInt32 bFirstPerson = false;
-		float frequency = 1.0f;
-		if (!ExtractArgs(EXTRACT_ARGS, &sequenceName, &frequency, &bFirstPerson) || !thisObj)
+		if (!ExtractArgs(EXTRACT_ARGS, &sequenceName, &bFirstPerson) || !thisObj)
 			return true;
 		sequenceName.to_lower();
 		if (thisObj->IsActor())

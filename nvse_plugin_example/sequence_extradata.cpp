@@ -132,6 +132,8 @@ kAnimationExtraData* kAnimationExtraData::GetOrCreate(NiObjectNET* obj)
     extraData->aimPitch = 0.0f;
     extraData->namedCurveEaseEnd = -NI_INFINITY;
     new(&extraData->addedNodes) std::vector<SkeletonNodes::Node>();
+    extraData->wantsRestPose = false;
+    extraData->restPose = nullptr;
     new(&extraData->overrides) ActorOverrides();
     new(&extraData->reload) ReloadState();
     new(&extraData->fire) FireState();

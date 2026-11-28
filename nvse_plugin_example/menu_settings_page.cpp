@@ -64,9 +64,10 @@ namespace KnvseMenu
 
 			std::string Describe(Side side, int row) const override
 			{
-				if (side == Side::Left)
+				const auto* shownSetting = Shown(side, row);
+				if (!shownSetting)
 					return {};
-				const auto& setting = *shown[row];
+				const auto& setting = *shownSetting;
 				std::string text = setting.summary;
 				const auto missing = MissingRequirements(setting);
 				if (!missing.empty())
@@ -107,17 +108,20 @@ namespace KnvseMenu
 
 			bool Activate(Side side, int row) override
 			{
-				if (side != Side::Right || !shown[row]->IsBool())
+				const auto* setting = Shown(side, row);
+				if (!setting || !setting->IsBool())
 					return false;
-				Settings::SetNumber(*shown[row], Settings::GetNumber(*shown[row]) == 0.0);
+				Settings::SetNumber(*setting, Settings::GetNumber(*setting) == 0.0);
+				Settings::MarkEdited(*setting);
 				return true;
 			}
 
 			bool Adjust(Side side, int row, int direction) override
 			{
-				if (side != Side::Right)
+				const auto* shownSetting = Shown(side, row);
+				if (!shownSetting)
 					return false;
-				const auto& setting = *shown[row];
+				const auto& setting = *shownSetting;
 				if (setting.IsBool())
 					return Activate(side, row);
 				if (setting.IsString())
@@ -127,14 +131,17 @@ namespace KnvseMenu
 				const double value = Settings::GetNumber(setting);
 				const double next = std::round(value / step + direction) * step;
 				Settings::SetNumber(setting, next);
+				Settings::MarkEdited(setting);
 				return true;
 			}
 
 			bool Reset(Side side, int row) override
 			{
-				if (side != Side::Right)
+				const auto* setting = Shown(side, row);
+				if (!setting)
 					return false;
-				Settings::ResetToDefault(*shown[row]);
+				Settings::ResetToDefault(*setting);
+				Settings::MarkEdited(*setting);
 				return true;
 			}
 
@@ -145,7 +152,10 @@ namespace KnvseMenu
 				if (button == 1)
 				{
 					for (const auto& setting : Settings::All())
+					{
 						Settings::ResetToDefault(setting);
+						Settings::MarkEdited(setting);
+					}
 					return true;
 				}
 				return false;
@@ -157,7 +167,7 @@ namespace KnvseMenu
 				std::string restart;
 				for (const auto& setting : Settings::All())
 				{
-					if (Settings::NeedsRestart(setting))
+					if (Settings::WasEdited(setting) && Settings::NeedsRestart(setting))
 						restart += restart.empty() ? setting.label : std::format(", {}", setting.label);
 				}
 				if (!restart.empty())
@@ -165,6 +175,14 @@ namespace KnvseMenu
 			}
 
 		private:
+			// The setting of a row of the right list; null for the left list or a row the filter left empty
+			const Settings::Setting* Shown(Side side, int row) const
+			{
+				if (side != Side::Right || row < 0 || row >= static_cast<int>(shown.size()))
+					return nullptr;
+				return shown[row];
+			}
+
 			static bool Matches(const Settings::Setting& setting, std::string_view filter)
 			{
 				return filter.empty() || sv::contains_ci(setting.label, filter) || sv::contains_ci(setting.key, filter)

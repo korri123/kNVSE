@@ -369,7 +369,7 @@ void AnimFixes::FixShortGaitBlend(BSAnimGroupSequence* anim, const char* filePat
 	if (!g_pluginSettings.fixShortGaitBlend || HasNoFixTextKey(anim))
 		return;
 	// The anim group is not loaded yet; KFModel::InitSequence cuts the name at its first '_' before loading it.
-	const auto groupId = SimpleGroupNameToId(anim->m_kName.CStr());
+	const auto groupId = SimpleGroupNameToId(anim->m_kName.Str());
 	// Start and stop animations define their own blends into and out of the walk.
 	if (groupId == kAnimGroup_Invalid || !TransitionAnims::IsGait(groupId) ||
 		TransitionAnims::GetPathKind(filePath, groupId) != TransitionKind::None)

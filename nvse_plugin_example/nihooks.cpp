@@ -2125,8 +2125,12 @@ void NiControllerSequence::DetachInterpolatorsHooked()
                 DebugAssert(!extraInterpItem.detached && blendIndex != INVALID_INDEX);
                 if (blendIndex != INVALID_INDEX)
                     blendInterp->RemoveInterpInfo(blendIndex);
+                const bool wasAdditive = extraInterpItem.isAdditive;
                 extraInterpItem.ClearValues();
                 extraInterpItem.debugState = kInterpDebugState::RemovedInDetachInterpolators;
+                // Other additive sequences can still be attached to the bone (the flag is the blend interpolator's)
+                if (wasAdditive && std::ranges::none_of(extraData->items, &kBlendInterpItem::isAdditive))
+                    blendInterp->SetHasAdditiveTransforms(false);
             }
             else
             {

@@ -183,6 +183,8 @@ namespace Settings
 		// or written to the INI
 		std::string s_loadedText[kNumSettings];
 		std::string s_savedText[kNumSettings];
+		// Changed in the menu this session: only those are saved (script commands change settings for the session)
+		bool s_menuEdited[kNumSettings];
 
 		size_t IndexOf(const Setting& setting)
 		{
@@ -295,7 +297,7 @@ namespace Settings
 		{
 			const auto index = IndexOf(setting);
 			auto text = GetText(setting);
-			if (text == s_savedText[index])
+			if (!s_menuEdited[index] || text == s_savedText[index])
 				continue;
 			Write(ini, setting, !ini.GetValue(setting.section, setting.key));
 			s_savedText[index] = std::move(text);
@@ -309,6 +311,16 @@ namespace Settings
 			return false;
 		}
 		return true;
+	}
+
+	void MarkEdited(const Setting& setting)
+	{
+		s_menuEdited[IndexOf(setting)] = true;
+	}
+
+	bool WasEdited(const Setting& setting)
+	{
+		return s_menuEdited[IndexOf(setting)];
 	}
 
 	double GetNumber(const Setting& setting)

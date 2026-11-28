@@ -240,9 +240,9 @@ the condition; with `enable` 0 the set holding the file is turned off.
 
 ## Reloading
 
-The console command [`kNVSEReset`](/kNVSE/reference/commands/#knvsereset) clears all registered sets and reads
-`AnimGroupOverride` again, so edited files and JSON take effect without restarting the game. Sets registered by scripts
-are gone until the scripts register them again.
+The console command [`kNVSEReset`](/kNVSE/reference/commands/#knvsereset) (or "Reload files" in the kNVSE menu) clears
+all registered sets and reads `AnimGroupOverride` again, so edited files and JSON take effect without restarting the
+game. Sets registered by scripts and plugins are registered again after the files, in the order they had.
 
 ## In-game menu
 

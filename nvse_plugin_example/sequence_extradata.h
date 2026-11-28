@@ -33,6 +33,9 @@ public:
     // A stop animation's total root motion at scale 1 (MovementTransitions' arrivals), once sampled
     float fRootDistance = NAN;
     std::optional<AdditiveSequenceMetadata> additiveMetadata;
+    // Per bone weight multipliers of an additive sequence (SetAnimAdditiveInterpsWeightMult), by the sequence's
+    // interpolator: applied whenever it attaches, for as long as the sequence is in its manager
+    std::vector<std::pair<const NiInterpolator*, float>> additiveWeightMults;
     // The sequence's spawn:/despawn: keys (SpawnKeys), parsed when it joined the manager or its KF's keys were replaced.
     // Player sequences only
     std::optional<SpawnKeys::Keys> spawnKeys;
