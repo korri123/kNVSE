@@ -219,9 +219,16 @@ std::string DebugTools::TakeRequest(const char* name)
 
 void DebugTools::StartTestGame()
 {
+    // taken either way, so a file left by a launch is not used by a later one that didn't ask for it
     g_testCell = TakeRequest(kTestStartFile);
-    if (!g_testCell.empty())
-        WriteRelJump(kContinueGame, StartTestGameInCell);
+    if (!g_toolsOn || g_testCell.empty())
+        return;
+    WriteRelJump(kContinueGame, StartTestGameInCell);
+}
+
+bool DebugTools::IsOn()
+{
+    return g_toolsOn;
 }
 
 void DebugTools::HandleMessage(unsigned int type)

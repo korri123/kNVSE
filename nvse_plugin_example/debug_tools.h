@@ -1,10 +1,10 @@
 #pragma once
 #include <string>
 
-// Tooling for driving the game from outside (.omp/tools/fnv.py). Debug builds: the command pipe and the input hooks
-// are always on. Release builds: only when the temp directory holds kNVSE-debug-tools.txt, written at most two minutes
-// before (the file is deleted), so a player's game has none of it. Background mode and the test start are asked for
-// with their own files in either build.
+// Tooling for driving the game from outside (.omp/tools/fnv.py). Debug builds: always on. Release builds: only when
+// the temp directory holds kNVSE-debug-tools.txt, written at most two minutes before (the file is deleted), so a
+// player's game has none of it: no pipe, no input hooks, no background mode, no test start. Background mode and the
+// test start are each asked for with their own file on top of that.
 namespace DebugTools
 {
     // Named pipe \\.\pipe\kNVSE-debug. A message is either console script lines, run on the main thread in console
@@ -17,23 +17,26 @@ namespace DebugTools
     // configuration of an installed DLL by that text.
     void StartCommandPipe();
 
+    // Whether the tooling is on (see above); set by StartCommandPipe, so call that first.
+    bool IsOn();
+
     // Debug builds: CRT/STL assertion failures (e.g. span index checks) are logged to kNVSE.log and raise a breakpoint
     // instead of showing a modal dialog, so an attached debugger stops at the failing frame and an unattended run
     // crashes into CrashLogger with a stack.
     void InstallAssertHook();
 
-    // Background mode, for driving the game while the PC is in use. On when the temp directory holds
-    // kNVSE-debug-background.txt with "x,y,width,height" (screen pixels), written at most two minutes before; the
-    // file is deleted. The game gets an ordinary window with that client rectangle instead of the one it and
+    // Background mode, for driving the game while the PC is in use. On when the tooling is (IsOn) and the temp
+    // directory holds kNVSE-debug-background.txt with "x,y,width,height" (screen pixels), written at most two minutes
+    // before; the file is deleted. The game gets an ordinary window with that client rectangle instead of the one it and
     // OneTweak make: the frames are scaled into it, it can be dragged, and it only takes the foreground on a
     // click into the picture. The game keeps running while another window has the foreground.
     void StartBackgroundMode();
 
-    // Test start. On when the temp directory holds kNVSE-debug-start.txt with a cell's editor ID, written at most two
-    // minutes before; the file is deleted. The main menu's Continue (which Stewie's bAutoContinueGame presses one frame
-    // after the menu opens) starts a new game in that cell instead, as `coc <cell>` from the main menu does: a default
-    // character, independent of the saves. Saves of that game go to Saves\kNVSE-test\, so autosaves made while
-    // testing are not what the user's next game continues.
+    // Test start. On when the tooling is (IsOn) and the temp directory holds kNVSE-debug-start.txt with a cell's editor
+    // ID, written at most two minutes before; the file is deleted. The main menu's Continue (which Stewie's
+    // bAutoContinueGame presses one frame after the menu opens) starts a new game in that cell instead, as `coc <cell>`
+    // from the main menu does: a default character, independent of the saves. Saves of that game go to
+    // Saves\kNVSE-test\, so autosaves made while testing are not what the user's next game continues.
     void StartTestGame();
 
     // Every NVSE message (NVSEMessagingInterface::Message::type) passes through here.

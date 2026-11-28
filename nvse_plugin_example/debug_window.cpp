@@ -90,9 +90,9 @@ namespace
 void DebugTools::StartBackgroundMode()
 {
     // a file rather than an environment variable: a game started through a running Mod Organizer gets that
-    // instance's environment
+    // instance's environment; taken either way, so a file left by a launch is not used by a later one
     const auto request = TakeRequest(kRequestFile);
-    if (request.empty())
+    if (!IsOn() || request.empty())
         return;
     int x, y, width, height;
     if (sscanf_s(request.c_str(), "%d,%d,%d,%d", &x, &y, &width, &height) != 4)
