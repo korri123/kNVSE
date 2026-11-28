@@ -19,7 +19,7 @@ animations, and fixes many of the game's animation bugs.
   [settings reference](https://korri123.github.io/kNVSE/reference/settings/).
 - **For animators and script authors:** text keys (blend curves, start/stop animations, ammo loading, burst fire,
   script calls) and script commands to play and control animations.
-- **In-game menu:** *Settings > Animation* in the main or pause menu, for settings and for choosing which animation
+- **In-game menu:** *Settings > kNVSE* in the main or pause menu, for settings and for choosing which animation
   mods animate each weapon and actor.
 
 ## Requirements

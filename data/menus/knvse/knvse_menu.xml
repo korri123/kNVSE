@@ -1,4 +1,4 @@
-<!-- kNVSE's menu: Settings > Animation in the start and pause menu (knvse_menu.cpp). The code finds the tiles by their
+<!-- kNVSE's menu: Settings > kNVSE in the start and pause menu (knvse_menu.cpp). The code finds the tiles by their
 names (Frame\Title, Frame\LeftPane\Rows, ...), fills the lists with rows from the Row template and sets the traits
 _selected (0, 1 selected, 2 selected in the list that has the focus), _dim, _checkable, _adjustable, _indent on them and
 _active on the tabs. Vanilla textures and fonts only. -->

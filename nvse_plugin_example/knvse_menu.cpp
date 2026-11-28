@@ -587,7 +587,7 @@ namespace KnvseMenu
 
 	void WriteHooks()
 	{
-		MenuEngine::WriteHooks(kMenuId, Menu::Create, "Animation", OnSettingsOption, IsOpenHook);
+		MenuEngine::WriteHooks(kMenuId, Menu::Create, "kNVSE", OnSettingsOption, IsOpenHook);
 	}
 
 	bool IsOpen()

@@ -246,7 +246,7 @@ are gone until the scripts register them again.
 
 ## In-game menu
 
-Settings > Animation in the main or pause menu has two pages for overrides:
+Settings > kNVSE in the main or pause menu has two pages for overrides:
 
 - **Animations**: the forms that have overrides, by category. For the selected form it lists its sources in the order
   they are tried, each with its status (active, overridden, partly overridden, disabled) and its files. A source can be

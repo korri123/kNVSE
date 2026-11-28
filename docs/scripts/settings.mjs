@@ -213,7 +213,7 @@ function render(settings) {
 		'',
 		'There are three ways to change a setting:',
 		'',
-		'- **In game:** *Settings > Animation* in the main menu or the pause menu. Changes are written to `kNVSE.ini` when',
+		'- **In game:** *Settings > kNVSE* in the main menu or the pause menu. Changes are written to `kNVSE.ini` when',
 		'  the menu closes.',
 		'- **In `kNVSE.ini`:** edit the value while the game is closed.',
 		'- **From the console or a script**, for the current session only (nothing is written to the INI):',

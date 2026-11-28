@@ -20,9 +20,9 @@ The archive is laid out like the game's `Data` folder:
 | File | What it is |
 |---|---|
 | `NVSE\Plugins\kNVSE.dll` | The plugin. |
-| `menus\knvse\`, `menus\prefabs\knvse\` | The in-game menu, *Settings > Animation*. |
+| `menus\knvse\`, `menus\prefabs\knvse\` | The in-game menu, *Settings > kNVSE*. |
 
-Install all of it. With only the DLL installed, opening *Settings > Animation* shows an error message instead of the
+Install all of it. With only the DLL installed, opening *Settings > kNVSE* shows an error message instead of the
 menu.
 
 The first launch creates `Data\NVSE\Plugins\kNVSE.ini` with every setting at its default. See
@@ -33,7 +33,7 @@ The first launch creates `Data\NVSE\Plugins\kNVSE.ini` with every setting at its
 kNVSE on its own changes how the game's animations blend. Animation mods that need kNVSE put their KF files in
 `Data\Meshes\AnimGroupOverride` or register them from scripts (see [Animation overrides](/kNVSE/reference/animation-overrides/)).
 Install them with your mod manager like any other mod. To see which mods animate a weapon or actor, and to turn them
-off or reorder them, open *Settings > Animation* in game.
+off or reorder them, open *Settings > kNVSE* in game.
 
 ## Logs and reporting problems
 
