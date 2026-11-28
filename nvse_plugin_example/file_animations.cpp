@@ -202,22 +202,6 @@ namespace
 		return source;
 	}
 
-	// Registers what register_ finds for the form, or for each form of a form list.
-	template <typename F>
-	size_t ForEachForm(const TESForm* form, F&& register_)
-	{
-		const auto* list = DYNAMIC_CAST(form, TESForm, BGSListForm);
-		if (!list)
-			return register_(form->refID);
-		size_t numFiles = 0;
-		for (auto iter = list->list.Begin(); !iter.End(); ++iter)
-		{
-			if (*iter)
-				numFiles += ForEachForm(*iter, register_);
-		}
-		return numFiles;
-	}
-
 	void LoadModAnimPaths(const fs::path& path, const ModInfo* mod, FolderCache& cache)
 	{
 		const auto modFolder = ToAnsi(path.filename());
@@ -248,7 +232,7 @@ namespace
 				continue;
 			}
 			const auto* formOrigin = Overrides::GetOrigin(OverrideOrigin::Kind::ModFolder, modFolder + '\\' + folderName);
-			ForEachForm(form, [&](UInt32 identifier)
+			Overrides::ForEachForm(form, [&](UInt32 identifier)
 			{
 				return Register(GetSource(identifier, false, nullptr, formOrigin), GetLooseFiles(entry.path(), cache));
 			});
@@ -444,7 +428,7 @@ namespace
 		if (!entry.form)
 			registerFor(Overrides::kEveryone, true);
 		else
-			ForEachForm(entry.form, [&](UInt32 identifier) { return registerFor(identifier, false); });
+			Overrides::ForEachForm(entry.form, [&](UInt32 identifier) { return registerFor(identifier, false); });
 	}
 
 	std::mutex s_loadMutex;

@@ -476,20 +476,28 @@ const OverrideOrigin* GetScriptOrigin(Script* script)
 	return Overrides::GetOrigin(OverrideOrigin::Kind::Script, FormatString("script: %s", modName && *modName ? modName : "console"));
 }
 
-// Registers a file, or the KFs of a folder, as one batch. Those of the same group become the variants of one set.
-bool OverrideAnimsFromScript(const char* path, const Overrides::Source& source, bool firstPerson, bool enable)
+// Registers a file, or the KFs of a folder, as one batch per source. Those of the same group become the variants of one
+// set. Returns the number of files applied.
+size_t OverrideAnimsFromScript(const char* path, std::span<const Overrides::Source> sources, bool firstPerson, bool enable)
 {
+	const auto registerFiles = [&](std::span<const Overrides::File> files)
+	{
+		size_t numFiles = 0;
+		for (const auto& source : sources)
+			numFiles += Overrides::Register(source, files, enable);
+		return numFiles;
+	};
 	const std::string_view pathStr(path);
 	if (!sv::get_file_extension(pathStr).empty()) // single file
 	{
 		const Overrides::File file{ pathStr, firstPerson };
-		return Overrides::Register(source, { &file, 1 }, enable) != 0;
+		return registerFiles({ &file, 1 });
 	}
 	const auto animPaths = GetDirectoryAnimPaths(pathStr.data());
 	std::vector<Overrides::File> files;
 	for (const auto* animPath : animPaths)
 		files.push_back({ animPath, firstPerson });
-	return Overrides::Register(source, files, enable) != 0;
+	return registerFiles(files);
 }
 
 bool Cmd_SetWeaponAnimationPath_Execute(COMMAND_ARGS)
@@ -510,7 +518,7 @@ bool Cmd_SetWeaponAnimationPath_Execute(COMMAND_ARGS)
 	{
 		LogScript(scriptObj, weapon, "SetWeaponAnimationPath");
 		const Overrides::Source source{ .identifier = weapon->refID, .isModIndex = false, .origin = GetScriptOrigin(scriptObj) };
-		*result = OverrideAnimsFromScript(path, source, firstPerson, enable);
+		*result = OverrideAnimsFromScript(path, { &source, 1 }, firstPerson, enable) != 0;
 	}
 	catch (std::exception& e)
 	{
@@ -560,7 +568,7 @@ bool Cmd_SetActorAnimationPath_Execute(COMMAND_ARGS)
 			.matchBaseGroupId = static_cast<bool>(matchBaseGroupId),
 			.origin = GetScriptOrigin(scriptObj),
 		};
-		*result = OverrideAnimsFromScript(path, source, firstPerson, enable);
+		*result = OverrideAnimsFromScript(path, { &source, 1 }, firstPerson, enable) != 0;
 	}
 	catch (std::exception& e)
 	{
@@ -2453,6 +2461,59 @@ void CreateCommands(NVSECommandBuilder& builder)
 			return true;
 		Settings::SetNumber(*setting, Settings::GetNumber(*setting) == 0.0);
 		*result = Settings::GetNumber(*setting);
+		return true;
+	});
+
+	// SetActorAnimationPath for a form: a reference, a base form (NPC, creature), a race, a weapon, or a form list of
+	// those (read now, so a list built by a script at run time is registered as it is when this is called).
+	builder.Create("SetFormAnimationPath", kRetnType_Default, {
+		ParamInfo{"form", kParamType_AnyForm, false},
+		ParamInfo{"first person", kParamType_Integer, false},
+		ParamInfo{"enable", kParamType_Integer, false},
+		ParamInfo{"animation path", kParamType_String, false},
+		ParamInfo{"poll condition", kParamType_Integer, true},
+		ParamInfo{"condition", kParamType_AnyForm, true},
+		ParamInfo{"match base anim group id", kParamType_Integer, true},
+	}, false, [](COMMAND_ARGS)
+	{
+		*result = 0;
+		TESForm* form = nullptr;
+		int firstPerson = 0;
+		int enable = 0;
+		char path[0x1000];
+		int pollCondition = 0;
+		Script* conditionScript = nullptr;
+		int matchBaseGroupId = 0;
+		if (!ExtractArgs(EXTRACT_ARGS, &form, &firstPerson, &enable, &path, &pollCondition, &conditionScript, &matchBaseGroupId) || !form)
+			return true;
+		LogScript(scriptObj, form, "SetFormAnimationPath");
+		if (conditionScript && !IS_ID(conditionScript, Script))
+		{
+			ERROR_LOG("ERROR: SetFormAnimationPath received an invalid script/lambda as parameter.");
+			conditionScript = nullptr;
+		}
+		try
+		{
+			const auto* origin = GetScriptOrigin(scriptObj);
+			std::vector<Overrides::Source> sources;
+			Overrides::ForEachForm(form, [&](UInt32 identifier)
+			{
+				sources.push_back({
+					.identifier = identifier,
+					.isModIndex = false,
+					.conditionScript = conditionScript,
+					.pollCondition = static_cast<bool>(pollCondition),
+					.matchBaseGroupId = static_cast<bool>(matchBaseGroupId),
+					.origin = origin,
+				});
+				return size_t(0);
+			});
+			*result = OverrideAnimsFromScript(path, sources, firstPerson, enable) != 0;
+		}
+		catch (std::exception& e)
+		{
+			ShowRuntimeError(scriptObj, "SetFormAnimationPath: %s", e.what());
+		}
 		return true;
 	});
 }

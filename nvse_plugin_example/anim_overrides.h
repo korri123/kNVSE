@@ -225,6 +225,22 @@ namespace Overrides
 	// Appends the files of every set registered for the form that the actor's sex and kind allow.
 	void CollectFormPaths(UInt32 formId, bool firstPerson, const Actor* actor, std::vector<const char*>& out);
 
+	// Calls register_ with the form's ID, or with that of each form of a form list (lists within it too), and returns
+	// the sum of what it returned. A list is read as it is now: forms added to it later are not covered.
+	template <typename F>
+	size_t ForEachForm(const TESForm* form, F&& register_)
+	{
+		if (form->typeID != kFormType_BGSListForm)
+			return register_(form->refID);
+		size_t numFiles = 0;
+		for (auto iter = static_cast<const BGSListForm*>(form)->list.Begin(); !iter.End(); ++iter)
+		{
+			if (*iter)
+				numFiles += ForEachForm(*iter, register_);
+		}
+		return numFiles;
+	}
+
 	// Returns the set's condition script, or null if it has none or its text does not compile (conditionFailed). Text
 	// conditions are compiled on the main thread once the files are loaded (CompileConditions). A set queried before
 	// that compiles its own condition on the calling thread.
