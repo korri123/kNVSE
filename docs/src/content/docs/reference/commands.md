@@ -1,6 +1,6 @@
 ---
 title: Script commands
-description: Every script command kNVSE adds, with parameters, return values and examples.
+description: The script commands kNVSE adds, with parameters, return values and examples.
 sidebar:
   order: 3
 ---
@@ -21,7 +21,6 @@ take a path lowercase it before use.
 | [BlendToAnim](/kNVSE/reference/commands/#blendtoanim) | | Blend from one playing KF to another |
 | [BlendToAnimFromPose](/kNVSE/reference/commands/#blendtoanimfrompose) | | Blend from the current pose to a KF |
 | [CanFireWeapon](/kNVSE/reference/commands/#canfireweapon) | | Whether the actor can fire now |
-| [CloneAnimation](/kNVSE/reference/commands/#cloneanimation) | | Has no effect |
 | [CopyAnimationsToForm](/kNVSE/reference/commands/#copyanimationstoform) | | Copy a form's overrides to another form |
 | [CopyAnimPriorities](/kNVSE/reference/commands/#copyanimpriorities) | | Copy bone priorities between KFs |
 | [CreateIdleAnimForm](/kNVSE/reference/commands/#createidleanimform) | | Create an idle form for a KF |
@@ -53,7 +52,6 @@ take a path lowercase it before use.
 | [IsAnimSequencePlaying](/kNVSE/reference/commands/#isanimsequenceplaying) | | Whether a KF is playing |
 | [kNVSEReset](/kNVSE/reference/commands/#knvsereset) | | Reload override files |
 | [kNVSEToggleSetting](/kNVSE/reference/commands/#knvsetogglesetting) | | Toggle an on/off setting |
-| [LoadAnimation](/kNVSE/reference/commands/#loadanimation) | LoadAnim | Load a KF without playing it |
 | [PlayAnimationPath](/kNVSE/reference/commands/#playanimationpath) | | Play a KF on an actor |
 | [PlayAnimSequenceEx](/kNVSE/reference/commands/#playanimsequenceex) | | Play a sequence on any object |
 | [PlayGroupAlt](/kNVSE/reference/commands/#playgroupalt) | | Play an anim group |
@@ -292,20 +290,6 @@ have an anim group. Check it with [IsAnimQueued](/kNVSE/reference/commands/#isan
 
 ```
 playerRef.QueueNextAnim "characters\_male\mymod\reload_variant.kf"
-```
-
-### LoadAnimation
-
-```
-ref.LoadAnimation sequenceName:string bFirstPerson:int
-```
-
-Loads a KF for the reference without playing it, so a later play doesn't load it from disk. On a non-actor reference
-it only finds sequences the object already has. In this version the `bFirstPerson` value is not applied: the third
-person animations of the actor are used. Returns `1` if the KF was found or loaded.
-
-```
-playerRef.LoadAnimation "characters\_male\mymod\pose.kf" 0
 ```
 
 ### ForcePlayIdle
@@ -814,11 +798,3 @@ archive types searched; by default all are.
 array_var aFiles
 let aFiles := GetDirectoryFiles "meshes\characters\_male\mymod\*.kf"
 ```
-
-### CloneAnimation
-
-```
-ref.CloneAnimation
-```
-
-Has no effect.

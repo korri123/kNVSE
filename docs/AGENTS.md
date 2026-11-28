@@ -11,3 +11,6 @@ kNVSE documentation site: Astro Starlight, deployed to https://korri123.github.i
   `starlight-links-validator` fails the build on a link to a missing page or heading, and on relative links.
 - Check: `npm ci` once, then `npm run build` (generates the settings page, builds, validates links).
 - Write for mod users and animators: what a feature does and how to use it, not engine internals.
+- Stays undocumented: anything only in Debug builds (`#if _DEBUG`: `kNVSETest`, `Commands::BuildMiscCommands`,
+  `bWeaponHandBlendDebugLog`, the `address` key of `GetAnimationAttributes`; `scripts/settings.mjs` drops Debug-only
+  settings), and the commands `LoadAnimation` (`LoadAnim`) and `CloneAnimation`.
