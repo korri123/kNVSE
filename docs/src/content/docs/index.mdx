@@ -1,0 +1,45 @@
+---
+title: kNVSE Animation Plugin
+description: xNVSE plugin for custom animations and animation fixes in Fallout New Vegas.
+template: splash
+hero:
+  tagline: An xNVSE plugin for custom animations and animation fixes in Fallout New Vegas.
+  actions:
+    - text: Installation
+      link: /kNVSE/getting-started/installation/
+      icon: right-arrow
+    - text: Download on Nexus Mods
+      link: https://www.nexusmods.com/newvegas/mods/71336
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<CardGrid>
+	<Card title="Custom animations" icon="puzzle">
+		Animation mods give weapons, actors, races or every actor their own animations, beyond the game's limit of one
+		animation per anim group. Mods ship them as KF files in `Data\Meshes\AnimGroupOverride` or register them from
+		scripts, optionally with conditions.
+	</Card>
+	<Card title="Animation fixes" icon="approve-check">
+		Smoother blends, the left hand staying on two-handed weapons, walks that stay in step, fixes for looping reloads,
+		and more. Most of them can be switched off in the settings.
+	</Card>
+	<Card title="Tools for animators" icon="pencil">
+		Text keys for blend curves, start and stop animations, ammo loading, burst fire and script calls, and script
+		commands to play and control animations.
+	</Card>
+	<Card title="In-game menu" icon="setting">
+		*Settings > Animation* in the main menu or the pause menu: change settings, and choose which animation mods
+		animate each weapon and actor, in which order.
+	</Card>
+</CardGrid>
+
+<CardGrid>
+	<LinkCard title="Installation" href="/kNVSE/getting-started/installation/" />
+	<LinkCard title="Animation overrides" description="Giving weapons and actors their own animations." href="/kNVSE/reference/animation-overrides/" />
+	<LinkCard title="Text keys" description="Keys kNVSE reads in KF files." href="/kNVSE/reference/text-keys/" />
+	<LinkCard title="Script commands" description="Commands for playing and controlling animations." href="/kNVSE/reference/commands/" />
+	<LinkCard title="Settings" description="Every kNVSE.ini setting." href="/kNVSE/reference/settings/" />
+</CardGrid>
