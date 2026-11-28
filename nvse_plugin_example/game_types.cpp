@@ -521,7 +521,8 @@ UInt16 GetActorRealAnimGroup(Actor* actor, UInt8 groupID)
 		animHandType = g_weaponTypeToAnim[form->eWeaponType];
 	else if (actor->baseProcess->isWeaponOut)
 		animHandType = 1; // arms
-	auto moveFlags = actor->actorMover->GetMovementFlags();
+	// Can be null: v37 crashed here polling low-process NPCs the player had left behind.
+	const auto moveFlags = actor->actorMover ? actor->actorMover->GetMovementFlags() : 0;
 	UInt8 moveType = 0;
 	if ((moveFlags & 0x800) != 0)
 		moveType = kAnimMoveType_Swimming;
