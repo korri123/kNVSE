@@ -1,9 +1,8 @@
-<!-- A button of kNVSE's menu (knvse_menu.xml): hidden without a label -->
+<!-- A button of kNVSE's menu (knvse_menu.xml): its string in the game's box, brighter under the cursor. Hidden without
+a string -->
 <locus> &true; </locus>
 <target> &true; </target>
 <clicksound> UIMenuOK </clicksound>
-<y> <copy src="parent()" trait="height"/> <sub> 82 </sub> </y>
-<width> 220 </width>
 <height> 34 </height>
 
 <image name="Fill">
@@ -12,13 +11,21 @@
 	<systemcolor> &hudmain; </systemcolor>
 	<width> <copy src="parent()" trait="width"/> </width>
 	<height> <copy src="parent()" trait="height"/> </height>
-	<alpha> <copy> 30 </copy> <add> <copy src="parent()" trait="mouseover"/> <mul> 40 </mul> </add> </alpha>
+	<alpha> <copy src="parent()" trait="mouseover"/> <mul> 30 </mul> </alpha>
 </image>
+
+<rect name="Box">
+	<include src="box.xml"/>
+	<systemcolor> &hudmain; </systemcolor>
+	<_line_alpha> <copy> 110 </copy> <add> <copy src="parent()" trait="mouseover"/> <mul> 145 </mul> </add> </_line_alpha>
+</rect>
 
 <text name="Label">
 	<systemcolor> &hudmain; </systemcolor>
 	<font> 3 </font>
+	<string> <copy src="parent()" trait="string"/> </string>
 	<justify> &center; </justify>
 	<x> <copy src="parent()" trait="width"/> <div> 2 </div> </x>
-	<y> 4 </y>
+	<!-- centered on the capitals, as the rows' text (knvse_menu.xml) -->
+	<y> <copy src="parent()" trait="height"/> <sub src="me()" trait="height"/> <div> 2 </div> <add> 7.5 </add> </y>
 </text>

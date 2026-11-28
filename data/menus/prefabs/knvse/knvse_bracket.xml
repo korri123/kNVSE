@@ -1,0 +1,39 @@
+<!-- A Pip-Boy bracket of kNVSE's menu (knvse_menu.xml): a line at the tile's y, its ends fading downwards, or upwards
+with _up -->
+<locus> &true; </locus>
+<height> 40 </height>
+
+<image name="Line">
+	<filename> solid.dds </filename>
+	<texatlas> Interface\InterfaceShared.tai </texatlas>
+	<systemcolor> &hudmain; </systemcolor>
+	<width> <copy src="parent()" trait="width"/> </width>
+	<height> <copy src="globals()" trait="_line_thickness"/> </height>
+	<alpha> 220 </alpha>
+</image>
+
+<image name="Left">
+	<filename> <copy src="parent()" trait="_up"/> <copy src="me()" trait="_Filename_"/> </filename>
+	<_Filename_0> fade_to_bottom.dds </_Filename_0>
+	<_Filename_1> fade_to_top.dds </_Filename_1>
+	<texatlas> Interface\InterfaceShared.tai </texatlas>
+	<systemcolor> &hudmain; </systemcolor>
+	<width> <copy src="globals()" trait="_line_thickness"/> </width>
+	<height> <copy src="parent()" trait="height"/> </height>
+	<y>
+		<copy> 0 </copy>
+		<sub> <copy src="parent()" trait="height"/> <sub src="globals()" trait="_line_thickness"/> <mul src="parent()" trait="_up"/> </sub>
+	</y>
+	<alpha> 220 </alpha>
+</image>
+
+<image name="Right">
+	<filename> <copy src="sibling(Left)" trait="filename"/> </filename>
+	<texatlas> Interface\InterfaceShared.tai </texatlas>
+	<systemcolor> &hudmain; </systemcolor>
+	<width> <copy src="globals()" trait="_line_thickness"/> </width>
+	<height> <copy src="parent()" trait="height"/> </height>
+	<x> <copy src="parent()" trait="width"/> <sub src="me()" trait="width"/> </x>
+	<y> <copy src="sibling(Left)" trait="y"/> </y>
+	<alpha> 220 </alpha>
+</image>

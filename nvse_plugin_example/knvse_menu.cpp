@@ -45,6 +45,7 @@ namespace KnvseMenu
 			UInt32 dim;
 			UInt32 adjustable;
 			UInt32 checkable;
+			UInt32 check;
 			UInt32 indent;
 			UInt32 active;
 		};
@@ -154,7 +155,8 @@ namespace KnvseMenu
 			{
 				traits = {
 					MenuEngine::TraitId("_selected"), MenuEngine::TraitId("_dim"), MenuEngine::TraitId("_adjustable"),
-					MenuEngine::TraitId("_checkable"), MenuEngine::TraitId("_indent"), MenuEngine::TraitId("_active")
+					MenuEngine::TraitId("_checkable"), MenuEngine::TraitId("_check"), MenuEngine::TraitId("_indent"),
+					MenuEngine::TraitId("_active")
 				};
 				title = MenuEngine::FindTile(tile, R"(Frame\Title)");
 				filterText = MenuEngine::FindTile(tile, R"(Frame\Filter)");
@@ -183,9 +185,6 @@ namespace KnvseMenu
 						list.rowHeight = (std::max)(MenuEngine::GetFloat(row, Tile::kTileValue_height), 1.0f);
 						MenuEngine::SetFloat(row, Tile::kTileValue_id, side == 0 ? kId_LeftRow : kId_RightRow);
 						MenuEngine::SetFloat(row, Tile::kTileValue_y, static_cast<float>(i) * list.rowHeight);
-						// "<" and ">" do not fit in the XML
-						MenuEngine::SetString(MenuEngine::FindTile(row, R"(Less\Label)"), Tile::kTileValue_string, "<");
-						MenuEngine::SetString(MenuEngine::FindTile(row, R"(More\Label)"), Tile::kTileValue_string, ">");
 						list.tiles.push_back(row);
 						if (static_cast<float>(i + 2) * list.rowHeight > height)
 							break;
@@ -231,13 +230,13 @@ namespace KnvseMenu
 				MenuEngine::SetFloat(filterText, traits.dim, filter.empty());
 				for (int i = 0; i < kNumPages; ++i)
 				{
-					MenuEngine::SetString(MenuEngine::FindTile(tabs[i], "Label"), Tile::kTileValue_string, pages[i]->GetTitle());
+					MenuEngine::SetString(tabs[i], Tile::kTileValue_string, pages[i]->GetTitle());
 					MenuEngine::SetFloat(tabs[i], traits.active, i == pageIndex);
 				}
 				for (int i = 0; i < kNumButtons; ++i)
 				{
 					const auto label = page.GetButton(i);
-					MenuEngine::SetString(MenuEngine::FindTile(buttons[i], "Label"), Tile::kTileValue_string, label.c_str());
+					MenuEngine::SetString(buttons[i], Tile::kTileValue_string, label.c_str());
 					MenuEngine::SetFloat(buttons[i], Tile::kTileValue_visible, !label.empty());
 				}
 				for (int side = 0; side < 2; ++side)
@@ -264,8 +263,7 @@ namespace KnvseMenu
 					if (!shown)
 						continue;
 					const auto& row = list.rows[index];
-					const char* check = row.check == Row::Check::On ? "[x]" : row.check == Row::Check::Partly ? "[-]" : "[ ]";
-					MenuEngine::SetString(MenuEngine::FindTile(tile, R"(Check\Label)"), Tile::kTileValue_string, check);
+					MenuEngine::SetFloat(tile, traits.check, row.check == Row::Check::On ? 1.0f : row.check == Row::Check::Partly ? 2.0f : 0.0f);
 					MenuEngine::SetString(MenuEngine::FindTile(tile, "Text"), Tile::kTileValue_string, row.text.c_str());
 					MenuEngine::SetString(MenuEngine::FindTile(tile, "Value"), Tile::kTileValue_string, row.value.c_str());
 					MenuEngine::SetFloat(tile, traits.checkable, row.check != Row::Check::None);

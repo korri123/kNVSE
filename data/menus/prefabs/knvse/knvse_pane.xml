@@ -1,4 +1,5 @@
-<!-- A list of kNVSE's menu (knvse_menu.xml): its heading, the tile its rows are added to, its scroll bar -->
+<!-- A list of kNVSE's menu (knvse_menu.xml): its heading, the tile its rows are added to, its scroll bar (the game's
+marker, placed by the code, on a faint track) -->
 <locus> &true; </locus>
 <target> &true; </target>
 
@@ -11,29 +12,41 @@
 </text>
 
 <image name="Line">
-	<filename> solid.dds </filename>
+	<filename> fade_to_right.dds </filename>
 	<texatlas> Interface\InterfaceShared.tai </texatlas>
 	<systemcolor> &hudmain; </systemcolor>
 	<width> <copy src="parent()" trait="width"/> </width>
-	<height> 1 </height>
+	<height> <copy src="globals()" trait="_line_thickness"/> </height>
 	<y> 30 </y>
-	<alpha> 90 </alpha>
+	<alpha> 140 </alpha>
 </image>
 
 <rect name="Rows">
 	<locus> &true; </locus>
 	<x> 0 </x>
 	<y> 34 </y>
-	<width> <copy src="parent()" trait="width"/> <sub> 10 </sub> </width>
+	<width> <copy src="parent()" trait="width"/> <sub> 12 </sub> </width>
 	<height> <copy src="parent()" trait="height"/> <sub> 34 </sub> </height>
 
-	<image name="Scroll">
+	<image name="ScrollTrack">
 		<filename> solid.dds </filename>
 		<texatlas> Interface\InterfaceShared.tai </texatlas>
 		<systemcolor> &hudmain; </systemcolor>
+		<visible> <copy src="sibling(Scroll)" trait="visible"/> </visible>
+		<x> <copy src="parent()" trait="width"/> <add> 6 </add> </x>
+		<width> 2 </width>
+		<height> <copy src="parent()" trait="height"/> </height>
+		<alpha> 45 </alpha>
+	</image>
+
+	<image name="Scroll">
+		<filename> vert_marker.dds </filename>
+		<texatlas> Interface\InterfaceShared.tai </texatlas>
+		<systemcolor> &hudmain; </systemcolor>
+		<depth> 1 </depth>
 		<x> <copy src="parent()" trait="width"/> <add> 4 </add> </x>
-		<width> 4 </width>
+		<width> 6 </width>
 		<height> 10 </height>
-		<alpha> 150 </alpha>
+		<alpha> 230 </alpha>
 	</image>
 </rect>
