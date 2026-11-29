@@ -61,13 +61,16 @@ elseif ($PSCmdlet.ShouldProcess("$fileName $Version on Nexus (file $fileId)", "U
     $upload = Invoke-Nexus POST '/uploads' @{ size_bytes = $bytes.Length; filename = $leaf; md5 = $md5Hex }
     Write-Host "Upload $($upload.id) created"
 
-    # Content-Disposition and Content-MD5 are part of the presigned URL's signature: sent exactly as Nexus documents
+    # Content-Disposition, Content-MD5 and Content-Type are part of the presigned URL's signature. Nexus documents the
+    # first two; the URL also signs Content-Type as application/octet-stream (a PUT without it or with
+    # application/x-7z-compressed got 403 SignatureDoesNotMatch)
     Add-Type -AssemblyName System.Net.Http
     $client = [Net.Http.HttpClient]::new()
     $client.Timeout = [TimeSpan]::FromMinutes(10)
     try {
         $content = [Net.Http.ByteArrayContent]::new($bytes)
         $content.Headers.ContentMD5 = $md5
+        $content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/octet-stream')
         if (-not $content.Headers.TryAddWithoutValidation('Content-Disposition', "attachment; filename=`"$leaf`"")) {
             throw 'Could not set Content-Disposition'
         }
