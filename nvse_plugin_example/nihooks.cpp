@@ -12,6 +12,7 @@
 #include <cmath>
 #include <functional>
 #include <ranges>
+#include <mutex>
 
 #include "additive_anims.h"
 #include "aim_pitch.h"
@@ -2277,13 +2278,75 @@ __declspec(naked) void PoseSequenceIDTagHook()
 }
 
 // BipedAnim::RemovePart (0x4AB020) calls this first, before it detaches the part now or queues the detach. Armor,
-// gloves and the Pip-Boy enter the palette (and the multi-target controller once a KF names one of their nodes) when
-// Animation::ReloadTargets runs while they are worn, but the engine frees the part without telling either of them.
+// gloves, the Pip-Boy and the weapon enter the palette (and the multi-target controller once a KF names one of their
+// nodes) when Animation::ReloadTargets runs while they are attached, but the engine frees the part without telling
+// either of them.
 void __fastcall RemoveBipedPartHook(void* biped, void*, NiAVObject* part)
 {
     if (auto* manager = NiControllerManager::FindForObject(part))
         manager->ForgetObjectRecurse(part);
     ThisStdCall(0x4AB130, biped, part); // BipedAnim::RemoveDecalPlacementVectors
+}
+
+namespace
+{
+    // Biped parts whose detach RemovePart queued (on an AI thread while the main thread renders), with the manager they
+    // were found under (compared only), until TaskQueueInterface::TaskUnpackFunc runs the detach after the AI threads
+    struct QueuedPart
+    {
+        NiPointer<NiAVObject> part;
+        const NiControllerManager* manager;
+    };
+    std::mutex g_queuedPartsLock;
+    std::vector<QueuedPart> g_queuedParts;
+
+    // BipedAnim::RemovePart's call of TaskQueueInterface::QueueBiped3DDetach
+    void __fastcall QueueBiped3DDetachHook(void* taskQueue, void*, NiAVObject* part)
+    {
+        if (auto* manager = NiControllerManager::FindForObject(part))
+        {
+            std::scoped_lock lock(g_queuedPartsLock);
+            g_queuedParts.emplace_back(QueuedPart{ part, manager });
+        }
+        ThisStdCall(0x87ACB0, taskQueue, part);
+    }
+
+    // TaskQueueInterface::TaskUnpackFunc's call of BipedAnim::RunBiped3DDetach, which detaches and frees the part
+    void __cdecl RunQueuedBiped3DDetachHook(NiAVObject* part)
+    {
+        {
+            std::scoped_lock lock(g_queuedPartsLock);
+            std::erase_if(g_queuedParts, [&](const QueuedPart& queued) { return queued.part.data == part; });
+        }
+        CdeclCall(0x4AB0C0, part);
+    }
+}
+
+// A part stays attached until the queue runs, but BipedAnim::RemoveBipedWeapon calls ReloadTargets right after RemovePart
+// (and TESObjectREFR::RemoveWeapon then detaches the weapon from its bone, so FindForObject no longer finds it when the
+// queue frees it): the palette just refilled from the scene graph has the part's nodes again, and the new multi-target
+// controller would point at them once they are freed (NPCs whose KFs key weapon model nodes, e.g. ##MinigunGun).
+void NiControllerManager::ForgetQueuedBipedParts() const
+{
+    std::scoped_lock lock(g_queuedPartsLock);
+    for (const auto& queued : g_queuedParts)
+    {
+        if (queued.manager == this)
+            ForgetObjectRecurse(queued.part);
+    }
+}
+
+// BipedAnim::RemoveBipedWeapon's lookup of the weapon's "Backpack" node (BSUtilities::GetObjectByName), which the engine
+// moved from the weapon model to the skeleton and now detaches, freeing it, right after the ReloadTargets that bound the
+// new multi-target controller to it (or with the current one still bound, when ReloadTargets is skipped). Not at the
+// GetParent call that follows (0x4AB707): NVAC inlines it.
+NiAVObject* __cdecl FindBackpackToRemoveHook(NiNode* root, const char* name)
+{
+    auto* backpack = CdeclCall<NiAVObject*>(0x4AAE30, root, name);
+    if (backpack)
+        if (auto* manager = NiControllerManager::FindForObject(backpack))
+            manager->ForgetObjectRecurse(backpack);
+    return backpack;
 }
 
 // NiNode::~NiNode (0xA5E930) releases the children before ~NiObjectNET releases the extra data and then the
@@ -2355,6 +2418,9 @@ namespace NiHooks
         ReplaceVTableEntry(0x10964D8, &NiMultiTargetTransformController::UpdateHooked); // a BoneEvaluation pass
         WriteRelCall(0xA34E7B, &NiControllerSequence::SetInterpsWeightAndTime); // make it also update values even if single interpolator
         WriteRelCall(0x4AB03A, &RemoveBipedPartHook);
+        WriteRelCall(0x4AB06A, &QueueBiped3DDetachHook); // BipedAnim::RemovePart
+        WriteRelCall(0x87C02C, &RunQueuedBiped3DDetachHook); // TaskQueueInterface::TaskUnpackFunc
+        WriteRelCall(0x4AB6F3, &FindBackpackToRemoveHook); // BipedAnim::RemoveBipedWeapon
         WriteRelJump(0xA5E930, &NiNodeDestructorHook);
         //WriteRelJump(0xA41110, &NiBlendTransformInterpolator::_Update);
         //WriteRelJump(0xA3FDB0, &NiTransformInterpolator::_Update);

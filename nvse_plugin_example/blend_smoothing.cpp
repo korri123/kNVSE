@@ -350,6 +350,8 @@ namespace
     {
         // The palette was just refilled from the scene graph. Every sequence is bound to it again below.
         SkeletonNodes::Restore(manager);
+        // After Restore, which may add nodes under such a part
+        manager->ForgetQueuedBipedParts();
 
         if (manager->m_spObjectPalette)
         {

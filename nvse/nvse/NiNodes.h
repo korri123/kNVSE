@@ -3113,6 +3113,10 @@ public:
 	// Drops the palette entries and multi-target controller targets that point into object's subtree. Call before the
 	// subtree leaves the scene graph; the engine only rebuilds both in Animation::ReloadTargets.
 	void ForgetObjectRecurse(NiAVObject* object) const;
+
+	// ForgetObjectRecurse for the biped parts of this manager's scene whose detach is queued (see nihooks.cpp). For
+	// Animation::ReloadTargets, after it refilled the palette.
+	void ForgetQueuedBipedParts() const;
 };
 static_assert(sizeof(NiControllerManager) == 0x7C);
 
