@@ -41,6 +41,20 @@ To make an archive for a mod manager, run `package.cmd` (or `scripts\package.ps1
 `-Configuration Debug` packages a Debug build). It writes `artifacts\kNVSE-<version>-<configuration>.7z` and needs
 7-Zip.
 
+## Releasing
+
+1. Set `VERSION_MAJOR` in `nvse_plugin_example\knvse_version.h` and add its `## <version>` section to
+   [CHANGELOG.md](CHANGELOG.md).
+2. Check the Nexus side without publishing: `scripts\publish-nexus.ps1 -Archive <any file> -Version <version> -WhatIf`
+   (with `NEXUSMODS_API_KEY` set) prints the changelog as Nexus gets it and what would be published.
+3. Push the commit and a tag `v<version>`. The [Release workflow](.github/workflows/release.yml) checks the tag against
+   `VERSION_MAJOR`, builds, creates the GitHub release (Release and Debug archives, the changelog section as notes),
+   then waits for approval in the `nexus` environment. Once approved, it uploads the Release archive to Nexus Mods
+   as the new version of the main file, sets the mod page's version and adds the changelog.
+
+Running the workflow again on the same tag (Actions > Release > Run workflow, from the tag) updates the GitHub
+release and skips any Nexus step that is already done.
+
 ## Documentation site
 
 The site lives in `docs/` ([Astro Starlight](https://starlight.astro.build)). The
