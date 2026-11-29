@@ -7,6 +7,8 @@ indented by two spaces.
 
 ## 41
 
+- Fixed a crash when NPCs put away or swap weapons whose animations move parts of the weapon model (e.g. Titans of
+  the New West's minigun)
 - Fixed a crash when reloading animation files (Reload files in the kNVSE menu, or `kNVSEReset`) while NPCs use
   override animations
 - Fixed weapons sitting in the wrong place in the hands after drawing them with mods that hold the weapon by a node of
