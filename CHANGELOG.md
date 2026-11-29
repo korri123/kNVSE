@@ -5,6 +5,12 @@ One section per release, newest first. `scripts\release-notes.ps1` takes a versi
 dropped), so write each entry as one bullet that reads well without formatting. A bullet may continue on lines
 indented by two spaces.
 
+## 41
+
+- Fixed a crash when reloading animation files (Reload files in the kNVSE menu, or `kNVSEReset`) while NPCs use
+  override animations
+- Blend smoothing now needs a restart to turn off or on: switching it during play could break blending
+
 ## 40
 
 - Added an in-game menu (Settings > kNVSE) for changing settings and choosing which animation mods apply to each

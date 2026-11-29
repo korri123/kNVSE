@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <optional>
 
 #include "SimpleINILibrary.h"
 #include "string_view_util.h"
@@ -43,7 +44,7 @@ namespace Settings
 				.summary = "0: off. 1: kNVSE.log. 2: also the console.",
 				.description = "0 = no log, 1 = kNVSE.log, 2 = error console log" },
 			{ .section = "Blend Fixes", .key = "bBlendSmoothing", .value = &s.blendSmoothing, .defaultValue = 1,
-				.label = "Blend smoothing", .category = kBlending, .apply = Apply::RestartToEnable,
+				.label = "Blend smoothing", .category = kBlending, .apply = Apply::Restart,
 				.summary = "Fades out snaps when animations switch without a blend.",
 				.description = "smooths out the snaps in animation blending: where the blend weights jump (animations switched without a blend, more than two animation priorities on a bone) the previous pose fades out instead. Blends that are smooth already keep their timing. for some animations this might not be wanted, add noBlendSmoothing as text key to disable." },
 			{ .section = "Blend Fixes", .key = "fBlendSmoothness", .value = &s.blendSmoothness, .defaultValue = 0, .min = 0, .max = 1, .step = 0.05,
@@ -179,12 +180,13 @@ namespace Settings
 		};
 
 		constexpr size_t kNumSettings = std::size(s_settings);
-		// Each setting's value as text: when the game started (what its hooks were written for) and as last read from
-		// or written to the INI
-		std::string s_loadedText[kNumSettings];
+		// Each setting's value as text as last read from or written to the INI
 		std::string s_savedText[kNumSettings];
 		// Changed in the menu this session: only those are saved (script commands change settings for the session)
 		bool s_menuEdited[kNumSettings];
+		// A value chosen this session that takes effect only after a restart (Apply::Restart, or RestartToEnable switched
+		// on): the menu and the INI show it, the code keeps reading the value it was set up for
+		std::optional<double> s_pending[kNumSettings];
 
 		size_t IndexOf(const Setting& setting)
 		{
@@ -217,12 +219,45 @@ namespace Settings
 			}
 		}
 
+		// Writes the value the code reads
+		void Assign(const Setting& setting, double number)
+		{
+			number = Clamp(setting, number);
+			std::visit([&]<typename T>(T* value)
+			{
+				if constexpr (std::is_same_v<T, bool>)
+					*value = number != 0.0;
+				else if constexpr (std::is_same_v<T, int>)
+					*value = static_cast<int>(std::lround(number));
+				else if constexpr (std::is_same_v<T, float>)
+					*value = static_cast<float>(number);
+			}, setting.value);
+			OnChanged(setting);
+		}
+
+		// The number in the setting's text format (floats as std::format writes them)
+		std::string FormatNumber(const Setting& setting, double number)
+		{
+			return std::visit([&]<typename T>(T*) -> std::string
+			{
+				if constexpr (std::is_same_v<T, bool>)
+					return number != 0.0 ? "1" : "0";
+				else if constexpr (std::is_same_v<T, int>)
+					return std::format("{}", static_cast<int>(std::lround(number)));
+				else if constexpr (std::is_same_v<T, float>)
+					return std::format("{}", static_cast<float>(number));
+				else
+					return {};
+			}, setting.value);
+		}
+
+		// At load: every value takes effect, the hooks are written for it
 		void SetDefault(const Setting& setting)
 		{
 			if (setting.IsString())
 				*std::get<std::string*>(setting.value) = setting.defaultText;
 			else
-				SetNumber(setting, setting.defaultValue);
+				Assign(setting, setting.defaultValue);
 		}
 
 		// Writes the value in the INI's text format: floats with six decimals.
@@ -275,11 +310,11 @@ namespace Settings
 			else if (setting.IsString())
 				*std::get<std::string*>(setting.value) = text;
 			else if (std::holds_alternative<float*>(setting.value))
-				SetNumber(setting, ini.GetDoubleValue(setting.section, setting.key, setting.defaultValue));
+				Assign(setting, ini.GetDoubleValue(setting.section, setting.key, setting.defaultValue));
 			else
-				SetNumber(setting, ini.GetLongValue(setting.section, setting.key, static_cast<long>(setting.defaultValue)));
+				Assign(setting, ini.GetLongValue(setting.section, setting.key, static_cast<long>(setting.defaultValue)));
 			OnChanged(setting);
-			s_loadedText[index] = s_savedText[index] = GetText(setting);
+			s_savedText[index] = GetText(setting);
 		}
 		for (const auto& [section, key] : kRemovedKeys)
 			ini.Delete(section, key);
@@ -325,6 +360,13 @@ namespace Settings
 
 	double GetNumber(const Setting& setting)
 	{
+		if (const auto& pending = s_pending[IndexOf(setting)])
+			return *pending;
+		return GetActiveNumber(setting);
+	}
+
+	double GetActiveNumber(const Setting& setting)
+	{
 		return std::visit([]<typename T>(T* value) -> double
 		{
 			if constexpr (std::is_same_v<T, std::string>)
@@ -336,6 +378,8 @@ namespace Settings
 
 	std::string GetText(const Setting& setting)
 	{
+		if (const auto& pending = s_pending[IndexOf(setting)])
+			return FormatNumber(setting, *pending);
 		return std::visit([]<typename T>(T* value) -> std::string
 		{
 			if constexpr (std::is_same_v<T, std::string>)
@@ -350,16 +394,21 @@ namespace Settings
 	void SetNumber(const Setting& setting, double number)
 	{
 		number = Clamp(setting, number);
-		std::visit([&]<typename T>(T* value)
+		auto& pending = s_pending[IndexOf(setting)];
+		// Restart settings and switching a RestartToEnable one on need the hooks and state that are set up at load: the
+		// code keeps the value it has until then. Switching it on again in the same session would run its code on state
+		// it did not keep up while it was off.
+		const bool bTakesEffect = setting.apply == Apply::Live || setting.apply == Apply::NewAnimations
+			|| (setting.apply == Apply::RestartToEnable && number == 0.0);
+		if (bTakesEffect)
 		{
-			if constexpr (std::is_same_v<T, bool>)
-				*value = number != 0.0;
-			else if constexpr (std::is_same_v<T, int>)
-				*value = static_cast<int>(std::lround(number));
-			else if constexpr (std::is_same_v<T, float>)
-				*value = static_cast<float>(number);
-		}, setting.value);
-		OnChanged(setting);
+			pending.reset();
+			Assign(setting, number);
+		}
+		else if (number == GetActiveNumber(setting))
+			pending.reset();
+		else
+			pending = number;
 	}
 
 	bool SetText(const Setting& setting, std::string_view text)
@@ -381,8 +430,13 @@ namespace Settings
 
 	void ResetToDefault(const Setting& setting)
 	{
-		SetDefault(setting);
-		OnChanged(setting);
+		if (setting.IsString())
+		{
+			*std::get<std::string*>(setting.value) = setting.defaultText;
+			OnChanged(setting);
+		}
+		else
+			SetNumber(setting, setting.defaultValue);
 	}
 
 	bool IsDefault(const Setting& setting)
@@ -404,15 +458,6 @@ namespace Settings
 
 	bool NeedsRestart(const Setting& setting)
 	{
-		const auto& loaded = s_loadedText[IndexOf(setting)];
-		switch (setting.apply)
-		{
-		case Apply::Restart:
-			return GetText(setting) != loaded;
-		case Apply::RestartToEnable:
-			return GetNumber(setting) != 0.0 && loaded == "0";
-		default:
-			return false;
-		}
+		return s_pending[IndexOf(setting)].has_value();
 	}
 }

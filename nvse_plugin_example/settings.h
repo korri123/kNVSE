@@ -62,7 +62,8 @@ namespace Settings
         Live,
         // read when an animation is loaded: those loaded before keep what they had
         NewAnimations,
-        // switching it off works at once, on only after a restart (its hooks are written at load if it is on)
+        // switching it off works at once, on only after a restart (its hooks are written at load if it is on; switched
+        // off and on in one session it stays off, since its state was not kept up meanwhile)
         RestartToEnable,
         Restart,
     };
@@ -108,9 +109,13 @@ namespace Settings
     // Whether the menu changed the setting this session
     bool WasEdited(const Setting& setting);
 
+    // The value chosen: the one in effect, or one that takes effect after a restart (NeedsRestart). What the menu shows
+    // and Save writes
     double GetNumber(const Setting& setting);
+    // The value in effect this session: what the code reads
+    double GetActiveNumber(const Setting& setting);
     std::string GetText(const Setting& setting);
-    // Clamped to the setting's range
+    // Clamped to the setting's range. Takes effect at once unless the setting's Apply needs a restart for it
     void SetNumber(const Setting& setting, double number);
     // Parses the text by the setting's type. Whether it was a valid value
     bool SetText(const Setting& setting, std::string_view text);
@@ -119,6 +124,6 @@ namespace Settings
 
     // Whether every setting it requires is on
     bool IsRequirementMet(const Setting& setting);
-    // Whether its current value takes effect only after a restart
+    // Whether the value chosen takes effect only after a restart
     bool NeedsRestart(const Setting& setting);
 }

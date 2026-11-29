@@ -2432,7 +2432,8 @@ void CreateCommands(NVSECommandBuilder& builder)
 #undef PARAM
 #undef OPT_PARAM
 
-	// kNVSE.ini settings by key (bBlendSmoothing) or short name (blendSmoothing, overlappingBlends). Not saved to the INI
+	// kNVSE.ini settings by key (bBlendSmoothing) or short name (blendSmoothing, overlappingBlends). Not saved to the INI.
+	// They return the value in effect, which for a setting that needs a restart is not the one just set.
 	builder.Create("GetkNVSESetting", kRetnType_Default, { ParamInfo{"sName", kParamType_String, false} }, false, [](COMMAND_ARGS)
 	{
 		sv::stack_string<0x400> name;
@@ -2440,7 +2441,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 		if (!ExtractArgs(EXTRACT_ARGS, &name))
 			return true;
 		if (const auto* setting = Settings::Find(name.str()))
-			*result = Settings::GetNumber(*setting);
+			*result = Settings::GetActiveNumber(*setting);
 		return true;
 	});
 
@@ -2466,7 +2467,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 		if (!setting || !setting->IsBool())
 			return true;
 		Settings::SetNumber(*setting, Settings::GetNumber(*setting) == 0.0);
-		*result = Settings::GetNumber(*setting);
+		*result = Settings::GetActiveNumber(*setting);
 		return true;
 	});
 

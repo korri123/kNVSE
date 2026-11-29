@@ -709,8 +709,9 @@ next to the KF.
 
 These read and change the settings of `kNVSE.ini` while the game runs. A setting is named by its INI key, such as
 `bBlendSmoothing`, or by that key without its type letter and without a `Fix` prefix (`BlendSmoothing`,
-`SpineBlendBug` for `bFixSpineBlendBug`); names are not case sensitive. Changes are not saved to the INI. See
-[Settings](/kNVSE/reference/settings/) for every setting.
+`SpineBlendBug` for `bFixSpineBlendBug`); names are not case sensitive. Changes are not saved to the INI. A setting
+that needs a restart (see *Takes effect* in [Settings](/kNVSE/reference/settings/)) keeps its value for the rest of the
+session; change it in the menu or the INI instead. See [Settings](/kNVSE/reference/settings/) for every setting.
 
 ### GetkNVSESetting
 
@@ -718,8 +719,8 @@ These read and change the settings of `kNVSE.ini` while the game runs. A setting
 GetkNVSESetting sName:string
 ```
 
-Returns the number value of the setting (`1`/`0` for on/off settings), or `0` if there is no such setting or it is a
-text setting.
+Returns the number value of the setting in effect (`1`/`0` for on/off settings), or `0` if there is no such setting or
+it is a text setting.
 
 ```
 if GetkNVSESetting "bBlendSmoothing"
@@ -735,7 +736,7 @@ Sets the setting to `sValue`, given as text: a number for number and on/off sett
 the setting doesn't exist or the value isn't a number.
 
 ```
-SetkNVSESetting "bBlendSmoothing" "0"
+SetkNVSESetting "bFixOverlappingBlends" "0"
 ```
 
 ### kNVSEToggleSetting
@@ -744,10 +745,11 @@ SetkNVSESetting "bBlendSmoothing" "0"
 kNVSEToggleSetting sFeatureName:string
 ```
 
-Switches an on/off setting and returns its new value (`1` or `0`). Returns `0` for other settings.
+Switches an on/off setting and returns its value in effect (`1` or `0`): the new value, or the old one for a setting
+that needs a restart. Returns `0` for other settings.
 
 ```
-kNVSEToggleSetting "BlendSmoothing"
+kNVSEToggleSetting "OverlappingBlends"
 ```
 
 ## Miscellaneous
