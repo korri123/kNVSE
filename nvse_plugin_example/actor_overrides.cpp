@@ -5,8 +5,10 @@
 
 #include "additive_anims.h"
 #include "anim_fixes.h"
+#include "class_vtbls.h"
 #include "commands_animation.h"
 #include "file_animations.h"
+#include "game_types.h"
 #include "GameObjects.h"
 #include "GameTasks.h"
 #include "hooks.h"
@@ -353,6 +355,11 @@ void ActorOverrides::Unload()
 	if (!animData)
 		return;
 	auto* manager = animData->controllerManager;
+	auto* actor = animData->actor;
+	auto* process = actor ? actor->baseProcess : nullptr;
+	// Only High and MiddleHigh processes have an Animation, and with it the aim sequences of their third person skeleton
+	const bool bOwnsAimSequences = process && (IS_TYPE(process, HighProcess) || IS_TYPE(process, MiddleHighProcess))
+		&& process->animData == animData;
 	for (auto& entry : loaded)
 	{
 		BSAnimGroupSequence* sequence = entry.sequence;
@@ -365,6 +372,19 @@ void ActorOverrides::Unload()
 		}
 		if (animData->animSeq100 == sequence)
 			animData->animSeq100 = nullptr;
+		// MiddleHighProcess::UpdateAimSequences (0x9295C0) weights the aim and its up/down variants every update. Null
+		// until the next weapon group starts (Actor::StartWeaponGroup sets them), as before the actor's first aim.
+		if (bOwnsAimSequences)
+		{
+			for (auto*& aimSequence : process->weaponSequence)
+			{
+				if (aimSequence == sequence)
+					aimSequence = nullptr;
+			}
+		}
+		// The anim action (attack, reload, ...) ends when its sequence does, which the engine reads every update
+		if (process && process->GetCurrentSequence() == sequence)
+			actor->SetAnimAction(Decoding::kAnimAction_None, nullptr);
 		if (!manager || sequence->m_pkOwner != manager)
 			continue;
 		if (sequence->m_eState != NiControllerSequence::INACTIVE)
