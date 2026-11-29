@@ -61,19 +61,11 @@ jobs:
           /p:PostBuildEventUseInBuild=false
           ${{ env.SOLUTION_FILE_PATH }}
 
-      - name: Build Debug
-        run: >
-          msbuild /m
-          /p:Configuration=Debug
-          /p:PlatformToolset=${{ env.PLATFORM_TOOLSET }}
-          /p:PostBuildEventUseInBuild=false
-          ${{ env.SOLUTION_FILE_PATH }}
-
       - name: Package
         shell: pwsh
         run: |
-          # artifacts\kNVSE-<version>-<configuration>.7z, laid out like the game's Data folder
-          foreach ($config in 'Release', 'Debug') { scripts\package.ps1 -Configuration $config }
+          # artifacts\kNVSE-<version>-Release.7z, laid out like the game's Data folder
+          scripts\package.ps1 -Configuration Release
 
       - name: Keep the release files
         uses: actions/upload-artifact@v4
@@ -103,7 +95,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          $files = "artifacts/kNVSE-$env:VERSION-Release.7z", "artifacts/kNVSE-$env:VERSION-Debug.7z"
+          $files = @("artifacts/kNVSE-$env:VERSION-Release.7z")
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:TAG @files --clobber

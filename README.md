@@ -48,7 +48,7 @@ To make an archive for a mod manager, run `package.cmd` (or `scripts\package.ps1
 2. Check the Nexus side without publishing: `scripts\publish-nexus.ps1 -Archive <any file> -Version <version> -WhatIf`
    (with `NEXUSMODS_API_KEY` set) prints the changelog as Nexus gets it and what would be published.
 3. Push the commit and a tag `v<version>`. The [Release workflow](.github/workflows/release.yml) checks the tag against
-   `VERSION_MAJOR`, builds, creates the GitHub release (Release and Debug archives, the changelog section as notes),
+   `VERSION_MAJOR`, builds, creates the GitHub release (the Release archive, the changelog section as notes),
    then waits for approval in the `nexus` environment. Once approved, it uploads the Release archive to Nexus Mods
    as the new version of the main file, sets the mod page's version and adds the changelog.
 
