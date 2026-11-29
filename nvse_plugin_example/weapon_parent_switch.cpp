@@ -30,6 +30,19 @@ namespace
         return name;
     }
 
+    // Returns true if the Weapon node is on the right hand. Mods hold it by nodes of their own below the hand: Titans of
+    // the New West inserts "SC Weapon" under it (JIP's InsertNode), and the engine attaches the Weapon node there at
+    // Attach. A holster is never below the hand.
+    bool IsOnRightHand(const NiAVObject* weapon)
+    {
+        for (const NiAVObject* node = weapon->m_pkParent; node; node = node->m_pkParent)
+        {
+            if (node->m_pcName.data == RightHandName().data)
+                return true;
+        }
+        return false;
+    }
+
     struct TrackSwitch
     {
         float fLastOldKey = INFINITY;
@@ -205,9 +218,7 @@ float WeaponParentSwitch::GetUpdateTime(const kBlendInterpItem* item, const NiOb
     const auto& window = item->parentSwitch;
     // The engine reparents the node at its own time for the key, which kNVSE moves for respectEndKey animations, so go
     // by the parent the node has, not by the time
-    const auto* parent = static_cast<const NiAVObject*>(weapon)->m_pkParent;
-    const bool bOnRightHand = parent && parent->m_pcName.data == RightHandName().data;
-    if (bOnRightHand != window.bToRightHand)
+    if (IsOnRightHand(static_cast<const NiAVObject*>(weapon)) != window.bToRightHand)
         return (std::min)(fTime, window.fLastOldKey); // still on the old parent
     return (std::max)(fTime, window.fSwitchKey);
 }
@@ -216,8 +227,8 @@ bool WeaponParentSwitch::Counts(const kBlendInterpItem* item, const NiObjectNET*
 {
     if (!item || !item->inHandSpace || !g_pluginSettings.fixWeaponParentSwitch)
         return true;
-    const auto* parent = static_cast<const NiAVObject*>(target)->m_pkParent;
-    return !parent || parent->m_pcName.data == RightHandName().data;
+    const auto* weapon = static_cast<const NiAVObject*>(target);
+    return !weapon->m_pkParent || IsOnRightHand(weapon);
 }
 
 bool WeaponParentSwitch::EaseHolster(kBlendInterpolatorExtraData& extraData, NiObjectNET* target, float fDeltaTime, NiQuatTransform& kValue)
@@ -233,7 +244,7 @@ bool WeaponParentSwitch::EaseHolster(kBlendInterpolatorExtraData& extraData, NiO
     const bool bWasOnRightHand = state->bOnRightHand;
     const bool bMoved = parent != state->lastParent;
     state->lastParent = parent;
-    state->bOnRightHand = parent && parent->m_pcName.data == RightHandName().data;
+    state->bOnRightHand = IsOnRightHand(weapon);
 
     const bool bValid = kValue.IsTranslateValid() && kValue.IsRotateValid();
     // Nothing left in the blend in the middle of the ease: the unequip ended within it (its Detach and end a frame

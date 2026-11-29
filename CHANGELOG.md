@@ -9,6 +9,8 @@ indented by two spaces.
 
 - Fixed a crash when reloading animation files (Reload files in the kNVSE menu, or `kNVSEReset`) while NPCs use
   override animations
+- Fixed weapons sitting in the wrong place in the hands after drawing them with mods that hold the weapon by a node of
+  their own in the hand (Titans of the New West)
 - Blend smoothing now needs a restart to turn off or on: switching it during play could break blending
 
 ## 40
