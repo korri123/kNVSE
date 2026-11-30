@@ -5,6 +5,11 @@ One section per release, newest first. `scripts\release-notes.ps1` takes a versi
 dropped), so write each entry as one bullet that reads well without formatting. A bullet may continue on lines
 indented by two spaces.
 
+## 42
+
+- Fixed first person reloads with their own timing (e.g. New Vegas Animation Overhaul's Caravan Shotgun) ending early
+  when sneaking or standing up during them, which could cut the reload short and leave the gun stuck half open
+
 ## 41
 
 - Fixed a crash when NPCs put away or swap weapons whose animations move parts of the weapon model (e.g. Titans of

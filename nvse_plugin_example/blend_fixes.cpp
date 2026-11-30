@@ -14,6 +14,7 @@
 #include "aim_transitions.h"
 #include "transition_anims.h"
 #include "jip_fixes.h"
+#include "respect_end_key.h"
 
 
 bool IsAnimGroupAim(AnimGroupID groupId)
@@ -214,7 +215,17 @@ namespace
 			targetSeq->m_fSeqWeight = sourceSeq->m_fSeqWeight;
 
 		const auto fTime = animData->timePassed;
-		const auto destFrame = sourceSeq->m_fLastScaledTime / sourceSeq->m_fEndKeyTime * targetSeq->m_fEndKeyTime;
+		auto destFrame = sourceSeq->m_fLastScaledTime / sourceSeq->m_fEndKeyTime * targetSeq->m_fEndKeyTime;
+		// The group can last longer than its KF (a respectEndKey play's 3rd person sequence has the 1st person
+		// animation's key times), and the engine acts on its keys by the unclamped time (Animation::GetTime). Past the
+		// end the variant is as far past its own end, else the group would restart from the KF's end: a 3 s 1st person
+		// reload switched to sneaking 2.5 s in ran on for 1 s after the 1st person animation ended.
+		if (sourceSeq->m_eCycleType == NiControllerSequence::CLAMP && sourceSeq->m_fOffset != -NI_INFINITY)
+		{
+			const float fSourceTime = (fTime + sourceSeq->m_fOffset) * sourceSeq->m_fFrequency;
+			if (fSourceTime > sourceSeq->m_fEndKeyTime)
+				destFrame = targetSeq->m_fEndKeyTime + (fSourceTime - sourceSeq->m_fEndKeyTime);
+		}
 		// Time from which the source counts as ANIMATING for Animation::Update, and from which the variant takes over:
 		// now, or when the source's own ease in would have ended. Equip's Attach and a reload's round must not wait
 		// for the variant's longer blend, since the engine acts on the keys of an easing in sequence only once it is in.
@@ -249,10 +260,18 @@ namespace
 		HandleSoundPathMismatch(animData, sourceSeq, targetSeq);
 
 		animData->SetCurrentSequence(targetSeq, false);
+		const auto targetGroupId = targetSeq->animGroup->GetBaseGroupID();
 		// For another group in the section (attack <-> attackIS), call JIP's play group handlers, as the engine's
 		// StartGroup would. A stance variant (reloading standing <-> sneaking) continues with the same group.
-		if (const auto targetGroupId = targetSeq->animGroup->GetBaseGroupID(); targetGroupId != sourceSeq->animGroup->GetBaseGroupID())
+		if (targetGroupId != sourceSeq->animGroup->GetBaseGroupID())
 			JIPFixes::CallSetAnimGroupEvent(animData, targetGroupId);
+		// It also continues a respectEndKey play: the variant takes the 1st person animation's times now, before the
+		// engine checks the group's keys this frame (UpdateRespectEndKey follows it from the next frame on). With its
+		// own times a 3 s 1st person reload ended at the 1.5 s of the 3rd person sneak variant, and the engine's aim
+		// restart at the next stance switch cut the 1st person reload, leaving the parts of the gun the aim doesn't key
+		// half way through it.
+		else if (auto* anim1st = RespectEndKey::TimesSource(sourceSeq))
+			RespectEndKey::Apply(targetSeq, anim1st);
 
 		if (isThirdPersonWeapon)
 			if (auto* highProcess = animData->actor->baseProcess; IS_TYPE(highProcess, HighProcess))

@@ -184,7 +184,7 @@ namespace
 	{
 		auto* anim = animTime.anim.data;
 		auto* player = PlayerCharacter::GetSingleton();
-		const auto* current3rdPersonAnim = player->Get3rdPersonAnimData()->animSequence[groupInfo->sequenceType];
+		auto* current3rdPersonAnim = player->Get3rdPersonAnimData()->animSequence[groupInfo->sequenceType];
 		auto& respectEndKeyData = animTime.respectEndKeyData;
 		if (current3rdPersonAnim != respectEndKeyData.anim3rdCounterpart && anim->m_eState == kAnimState_Inactive)
 			return false;
@@ -197,6 +197,15 @@ namespace
 			if (!anim3rd || !anim3rd->animGroup)
 				return false;
 			respectEndKeyData.anim3rdCounterpart = anim3rd;
+		}
+		// The 3rd person section switched to another sequence of the group while this animation still plays it
+		// (BlendFixes::TransitionToVariant: sneaking or standing up mid-reload): the times go with it
+		else if (current3rdPersonAnim != respectEndKeyData.anim3rdCounterpart && current3rdPersonAnim
+			&& current3rdPersonAnim->animGroup && anim->m_eState != kAnimState_Inactive
+			&& animTime.animData->animSequence[groupInfo->sequenceType] == anim
+			&& (current3rdPersonAnim->animGroup->groupID & 0xFF) == (anim->animGroup->groupID & 0xFF))
+		{
+			respectEndKeyData.anim3rdCounterpart = current3rdPersonAnim;
 		}
 		// In 3rd person nothing applies the times; RespectEndKey::EndFrame gives the sequence its own times back.
 		if (!player->IsThirdPerson())
