@@ -1357,9 +1357,11 @@ void ApplyHooks()
 		const bool turningRight = (moveFlags & kMoveFlag_TurnRight) != 0;
 		if (turningLeft || turningRight)
 		{
-			NiControllerSequence* moveSequence;
-			[[msvc::noinline_calls]] {
-				moveSequence = actor->baseProcess->GetAnimData()->controllerManager->FindSequence([](const NiControllerSequence* seq)
+			// An actor whose skeleton has no NiControllerManager (B42 Quickthrow's xlrQTThrower) plays nothing
+			const auto* manager = actor->baseProcess->GetAnimData()->controllerManager;
+			NiControllerSequence* moveSequence = nullptr;
+			if (manager) [[msvc::noinline_calls]] {
+				moveSequence = manager->FindSequence([](const NiControllerSequence* seq)
 				{
 					if (NOT_TYPE(seq, BSAnimGroupSequence))
 						return false;
