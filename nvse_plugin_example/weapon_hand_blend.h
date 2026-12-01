@@ -33,7 +33,8 @@ class kBlendInterpolatorExtraData;
 // When the weapon stays on the right hand and the blended animations also hold it with the left hand (two-handed aim
 // and aimIS), the left hand is kept on it during blends (bKeepLeftHandOnWeapon). Each arm is blended joint by joint,
 // so the hand can drift off the weapon between two poses that both hold it. That error is measured using the Weapon
-// node's animations weighted as each arm bone's own blend weights them, and removed from the hand with two-bone IK on
+// node's animations that hold it with the left hand, weighted as each arm bone's own blend weights them (animations
+// taking the hand off the weapon blend as usual), and removed from the hand with two-bone IK on
 // the upper arm and forearm while the Weapon node is evaluated. The arms are evaluated first in the same pass
 // (RequireChains, BoneEvaluation).
 namespace WeaponHandBlend

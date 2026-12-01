@@ -862,6 +862,12 @@ namespace
         return false;
     }
 
+    // How firmly the item holds the weapon with its left hand: 0 for an item that opted out or keeps the hand off it
+    float LeftHold(const Entry& entry)
+    {
+        return entry.off || entry.acceptance.left <= kMinAcceptance ? 0.0f : entry.acceptance.left;
+    }
+
     // Returns true if nothing but the entry holds its interpolators: the sequence is gone and its items have left every blend
     bool IsReleased(const SequenceInfo& info)
     {
@@ -1238,12 +1244,13 @@ namespace
         return base;
     }
 
-    // Returns a hand chain (HandChains::left or right) relative to its top, as blending the items' own chains joint by
-    // joint gives it, each joint with the weights its own blend gave their sequences: what the arm's blend makes of
-    // these items. The Weapon node's weights are not used because the arms also blend other animations (e.g. in third
-    // person 1hp the aim and the walk key the arms but not the weapon) and take up other weight jumps (blend smoothing),
-    // so their weights for the same sequences can differ substantially.
-    NiTransform BlendItemsChain(const HandChains& chains, const ChainLocals& blendedLocals, bool bLeft)
+    // Returns a hand chain (HandChains::left or right) relative to its top, as blending the arms of the items that hold
+    // the weapon with the left hand joint by joint gives it, each joint with the weights its own blend gave their
+    // sequences (times LeftHold): what the arm's blend makes of these items. The Weapon node's weights are not used
+    // because the arms also blend other animations (e.g. in third person 1hp the aim and the walk key the arms but not
+    // the weapon) and take up other weight jumps (blend smoothing), so their weights for the same sequences can differ
+    // substantially. Joints none of them weigh keep the arm's blend.
+    NiTransform BlendHoldingChain(const HandChains& chains, const ChainLocals& blendedLocals, bool bLeft)
     {
         const auto side = [bLeft](const ChainLocals& locals) { return bLeft ? locals.left : locals.right; };
         const unsigned int count = bLeft ? chains.leftCount : chains.rightCount;
@@ -1255,7 +1262,7 @@ namespace
             {
                 if (!entry.locals)
                     continue;
-                const float weight = bLeft ? entry.leftChainWeights[i] : entry.rightChainWeights[i];
+                const float weight = (bLeft ? entry.leftChainWeights[i] : entry.rightChainWeights[i]) * LeftHold(entry);
                 joint.Add(side(*entry.locals)[i], weight, weight);
             }
             result = result * Merge(joint, side(blendedLocals)[i]);
@@ -1265,16 +1272,19 @@ namespace
 
     // Each arm is blended joint by joint, so between two poses that both hold the weapon with the left hand the hand
     // drifts off the weapon (e.g. aim -> aimIS, worst at the middle of the blend). The error is measured on the items
-    // alone:
-    // - the items' arms blended joint by joint as the engine does (BlendItemsChain), combined with the weapon as the
+    // that hold it with the left hand, alone:
+    // - their arms blended joint by joint as the engine does (BlendHoldingChain), combined with their weapon as the
     //   Weapon node's blend does, put the hand somewhere relative to the weapon;
-    // - the items' own places of the hand on the weapon, blended by the left hand's weights, give where it belongs.
+    // - their own places of the hand on the weapon, blended by the left hand's weights, give where it belongs.
     // The step from the first to the second, scaled by holdShare (the share of the left hand's blend holding the
-    // weapon), is applied to the arm's hand, so whatever else moves the arm keeps doing so: additive animations, and
-    // animations the Weapon node does not have (e.g. third person sneak attacks without a Weapon track). The arm then
-    // reaches for the corrected hand (ReachWithArm). Runs while the Weapon node is evaluated, after this pass evaluated
-    // the arms (RequireChains), so what it gives the arm is not overwritten by the arm's own blend and the arm's blend
-    // weights are this pass's.
+    // weapon), is applied to the arm's hand, so whatever else moves the arm keeps doing so: additive animations,
+    // animations the Weapon node does not have (e.g. third person sneak attacks without a Weapon track) and those that
+    // take the hand off the weapon. The latter are left out of the error, not pulled onto the weapon: an animation
+    // raising the left arm over the aim (e.g. a Pip-Boy check played with ActivateAnim) turns the forearm and its twist
+    // bone with its blend, and a hand pulled back to the grip turned against them. The arm then reaches for the
+    // corrected hand (ReachWithArm). Runs while the Weapon node is evaluated, after this pass evaluated the arms
+    // (RequireChains), so what it gives the arm is not overwritten by the arm's own blend and the arm's blend weights
+    // are this pass's.
     void HoldLeftHand(const NiAVObject* weapon, WeaponHandBlend::NodeData& data, float holdShare, const ChainLocals& blendedLocals,
                       const NiTransform& leftBlended)
     {
@@ -1283,16 +1293,17 @@ namespace
         TransformBlender weaponLocal;
         for (const Entry& entry : t_entries)
         {
-            weaponLocal.Add(ToTransform(entry.transform, weapon), entry.translateWeight, entry.rotateWeight);
-            if (!entry.locals || entry.off || entry.acceptance.left <= kMinAcceptance)
+            const float hold = LeftHold(entry);
+            if (!entry.locals || hold <= 0.0f)
                 continue;
-            const float weight = entry.leftChainWeights[chains.leftCount - 1] * entry.acceptance.left;
+            weaponLocal.Add(ToTransform(entry.transform, weapon), entry.translateWeight * hold, entry.rotateWeight * hold);
+            const float weight = entry.leftChainWeights[chains.leftCount - 1] * hold;
             handOnWeapon.Add(entry.handOnWeapon, weight, weight);
         }
         if (!handOnWeapon.HasTranslate() || !handOnWeapon.HasRotate())
             return;
-        const NiTransform blendedOnWeapon = Inverse(BlendItemsChain(chains, blendedLocals, false) * Merge(weaponLocal, CurrentLocal(weapon)))
-            * BlendItemsChain(chains, blendedLocals, true);
+        const NiTransform blendedOnWeapon = Inverse(BlendHoldingChain(chains, blendedLocals, false) * Merge(weaponLocal, CurrentLocal(weapon)))
+            * BlendHoldingChain(chains, blendedLocals, true);
         const NiTransform step = Inverse(blendedOnWeapon) * handOnWeapon.Get();
         if (!IsFinite(step))
             return;
@@ -1373,8 +1384,7 @@ void WeaponHandBlend::Context::Blend(NiQuatTransform& kValue)
                 // Its items have left the arms' blends, which a detached sequence does not join again
                 if (entry.fading && !IsChainWeighted(entry))
                     info.fading = false;
-                if (!entry.off && entry.acceptance.left > kMinAcceptance)
-                    holding += entry.leftChainWeights[chains.leftCount - 1] * entry.acceptance.left;
+                holding += entry.leftChainWeights[chains.leftCount - 1] * LeftHold(entry);
             }
             weighted += IsWeighted(entry) || IsChainWeighted(entry);
         }

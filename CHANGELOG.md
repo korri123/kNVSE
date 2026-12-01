@@ -9,6 +9,8 @@ indented by two spaces.
 
 - Redesigned the in-game menu (Settings > kNVSE)
 - Fixed settings that need a restart (e.g. Blend Smoothing) not being saved when changed in the menu
+- Fixed the left hand turning against the wrist when an animation raises the left arm while holding a two-handed
+  weapon (e.g. Realtime Pip-Boy Map's Pip-Boy check with the Assault Carbine)
 
 ## 42
 
