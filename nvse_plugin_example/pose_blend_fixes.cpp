@@ -47,17 +47,31 @@ namespace
             static_cast<Decoding::MiddleHighProcess*>(process)->knockedState != Decoding::MiddleHighProcess::kState_None;
     }
 
-    // The Pip-Boy KFs are timed for BlendFromPose: pipboy.kf's first frame already has the arm most of the way up, the
-    // blend to it is most of the raise and InterfaceManager::UpdatePipboy opens the menu at its Hit key. Eased in, the
-    // raise ran during the blend and the menu opened at 0.33 s instead of 0.6 s.
-    bool IsPipBoy(const NiControllerSequence* sequence)
+    // Animations timed for BlendFromPose, which holds them at their first frame for the blend and starts them after it.
+    // Eased in, they run during the blend instead: what they do in that time is lost under it, and they end early
+    // against what was timed for vanilla.
+    // - The Pip-Boy: pipboy.kf's first frame already has the arm most of the way up, the blend to it is most of the
+    //   raise and InterfaceManager::UpdatePipboy opens the menu at its Hit key. Eased in, the raise ran during the blend
+    //   and the menu opened at 0.33 s instead of 0.6 s.
+    // - Idles (TESIdleForm: PlayIdle, hit reactions, AI idles), which mods time their scripts against. B42 Quickthrow's
+    //   1st person throw reaches for the grenade in its first 0.2 s, its blend, and the script spawns the projectile
+    //   0.365 s after PlayIdle, timed for the throw starting late.
+    bool IsTimedForPoseBlend(const NiControllerSequence* sequence)
     {
         // Animation::StartGroup only starts BSAnimGroupSequences
         const TESAnimGroup* animGroup = static_cast<const BSAnimGroupSequence*>(sequence)->animGroup;
         if (!animGroup)
             return false;
-        const auto groupId = animGroup->GetBaseGroupID();
-        return groupId == kAnimGroup_PipBoy || groupId == kAnimGroup_PipBoyChild;
+        switch (animGroup->GetBaseGroupID())
+        {
+        case kAnimGroup_PipBoy:
+        case kAnimGroup_PipBoyChild:
+        case kAnimGroup_DynamicIdle:
+        case kAnimGroup_SpecialIdle:
+            return true;
+        default:
+            return false;
+        }
     }
 
     // Brings a hard cut sequence back and fades it out from where the cut left it
@@ -103,7 +117,7 @@ namespace
         const auto cuts = TakeHardCuts(animSwitch, manager);
         const bool bRestart = std::ranges::any_of(cuts, [&](const HardCut& cut) { return cut.sequence == sequence; });
         // A sequence cut to start over from its first frame has nothing of its own to fade out
-        if (bRestart || fDestFrame != 0.0f || pkSequenceToSynchronize || IsPosedByRagdoll(animData) || IsPipBoy(sequence))
+        if (bRestart || fDestFrame != 0.0f || pkSequenceToSynchronize || IsPosedByRagdoll(animData) || IsTimedForPoseBlend(sequence))
             return manager->BlendFromPose(sequence, fDestFrame, fDuration, iPriority, pkSequenceToSynchronize);
         // Ease in with the weight StartGroup gave the sequence (BlendFromPose replaces it with 1), at priority 0
         if (!animSwitch.EaseIn(sequence, fDuration))
