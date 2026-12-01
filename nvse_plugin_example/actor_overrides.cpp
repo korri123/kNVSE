@@ -562,20 +562,6 @@ bool Overrides::Passes(SavedAnims& set, UInt16 groupId, AnimData* animData)
 	return Judge(set, animData->actor, groupId, TransitionKind::None, GetPlayingIdleFileStem(animData, groupId)) == Verdict::Plays;
 }
 
-std::vector<Overrides::Candidate> Overrides::Explain(UInt16 groupId, AnimData* animData, TransitionKind transition)
-{
-	std::vector<Candidate> explained;
-	if (!animData || !animData->actor || !animData->actor->baseProcess)
-		return explained;
-	auto* actor = animData->actor;
-	std::vector<SavedAnims*> candidates;
-	CollectCandidates(GetIdentity(actor), animData == PlayerCharacter::GetSingleton()->firstPersonAnimData, groupId, candidates);
-	const auto idleFileStem = GetPlayingIdleFileStem(animData, groupId);
-	for (auto* set : candidates)
-		explained.push_back({ set, Judge(*set, actor, groupId, transition, idleFileStem) });
-	return explained;
-}
-
 Overrides::LoadedAnim Overrides::Load(std::string_view path, AnimData* animData)
 {
 	auto* state = animData ? ActorOverrides::Get(animData) : nullptr;
@@ -602,7 +588,6 @@ Overrides::LoadedAnim Overrides::Load(std::string_view path, AnimData* animData)
 	if (!created)
 	{
 		state->failed.push_back(path.data());
-		Overrides::ReportProblem(Overrides::Problem::Kind::Load, std::string(path));
 		return {};
 	}
 	state->loaded.push_back({ path.data(), created.sequence, created.base });

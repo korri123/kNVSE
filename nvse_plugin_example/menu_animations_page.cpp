@@ -1,13 +1,11 @@
 #include <algorithm>
 #include <format>
 #include <map>
-#include <optional>
 #include <ranges>
 #include <tuple>
 #include <unordered_map>
 
 #include "anim_overrides.h"
-#include "commands_animation.h"
 #include "GameData.h"
 #include "GameObjects.h"
 #include "menu_page.h"
@@ -17,52 +15,6 @@
 
 namespace KnvseMenu
 {
-	std::string DescribeIdentifier(UInt32 identifier, bool isModIndex, bool brief)
-	{
-		if (isModIndex)
-		{
-			if (identifier == Overrides::kEveryone)
-				return "everyone";
-			const char* modName = DataHandler::Get()->GetNthModName(identifier);
-			return std::format("{}{}", modName ? modName : "?", brief ? "" : " (all actors)");
-		}
-		auto* form = LookupFormByID(identifier);
-		if (!form)
-			return std::format("{:08X} (not loaded)", identifier);
-		const char* name = form->GetTheName();
-		if (!name || !*name)
-			name = form->GetName();
-		if (brief)
-			return name && *name ? name : std::format("{:08X}", identifier);
-		const char* kind;
-		switch (form->typeID)
-		{
-		case kFormType_TESObjectWEAP: kind = "weapon"; break;
-		case kFormType_TESRace: kind = "race"; break;
-		case kFormType_TESNPC: kind = "NPC"; break;
-		case kFormType_TESCreature: kind = "creature"; break;
-		case kFormType_Character: case kFormType_Creature: kind = "actor"; break;
-		default: kind = "form"; break;
-		}
-		return std::format("{} {} {:08X}", kind, name && *name ? name : "", identifier);
-	}
-
-	std::string DescribeOrigin(const OverrideOrigin& origin)
-	{
-		switch (origin.kind)
-		{
-		case OverrideOrigin::Kind::ModFolder:
-			return std::format(R"(AnimGroupOverride\{})", origin.name);
-		case OverrideOrigin::Kind::Json:
-			return std::format(R"(AnimGroupOverride\{} ({}, priority {}))", origin.name, origin.jsonFile, origin.jsonPriority);
-		case OverrideOrigin::Kind::Script:
-			return std::format("Script of {}", std::string_view(origin.name).substr(std::string_view("script: ").size()));
-		case OverrideOrigin::Kind::Plugin:
-			return "Plugin";
-		}
-		return {};
-	}
-
 	namespace
 	{
 		// What a set is registered for, as the menu groups it
@@ -79,7 +31,7 @@ namespace KnvseMenu
 			Count,
 		};
 
-		constexpr const char* kCategoryNames[] = { "Everyone", "Weapons", "NPCs", "Creatures", "Races", "Actors", "Mods", "Other" };
+		constexpr const char* kCategoryNames[] = { "Global", "Weapons", "NPCs", "Creatures", "Races", "Actors", "Mods", "Other" };
 		static_assert(std::size(kCategoryNames) == static_cast<size_t>(Category::Count));
 
 		Category CategoryOf(UInt32 identifier, bool isModIndex)
@@ -100,17 +52,50 @@ namespace KnvseMenu
 			}
 		}
 
+		// What sets are registered for, by its name: a form's, a mod's, "Global" for everyone's
+		std::string NameOf(UInt32 identifier, bool isModIndex)
+		{
+			if (isModIndex)
+			{
+				if (identifier == Overrides::kEveryone)
+					return kCategoryNames[static_cast<size_t>(Category::Everyone)];
+				const char* modName = DataHandler::Get()->GetNthModName(identifier);
+				return modName ? modName : "?";
+			}
+			auto* form = LookupFormByID(identifier);
+			const char* name = form ? form->GetTheName() : nullptr;
+			if (form && (!name || !*name))
+				name = form->GetName();
+			return name && *name ? name : std::format("{:08X}", identifier);
+		}
+
+		std::string DescribeOrigin(const OverrideOrigin& origin)
+		{
+			switch (origin.kind)
+			{
+			case OverrideOrigin::Kind::ModFolder:
+				return std::format(R"(AnimGroupOverride\{})", origin.name);
+			case OverrideOrigin::Kind::Json:
+				return std::format(R"(AnimGroupOverride\{} ({}))", origin.name, origin.jsonFile);
+			case OverrideOrigin::Kind::Script:
+				return std::format("Script of {}", std::string_view(origin.name).substr(std::string_view("script: ").size()));
+			case OverrideOrigin::Kind::Plugin:
+				return "Another plugin";
+			}
+			return {};
+		}
+
 		const char* DescribeFolderCondition(FolderCondition condition)
 		{
 			switch (condition)
 			{
-			case FolderCondition::Male: return "male";
-			case FolderCondition::Female: return "female";
-			case FolderCondition::Mod1: return "mod1";
-			case FolderCondition::Mod2: return "mod2";
-			case FolderCondition::Mod3: return "mod3";
-			case FolderCondition::Hurt: return "hurt";
-			case FolderCondition::Human: return "human";
+			case FolderCondition::Male: return "Male";
+			case FolderCondition::Female: return "Female";
+			case FolderCondition::Mod1: return "Mod 1";
+			case FolderCondition::Mod2: return "Mod 2";
+			case FolderCondition::Mod3: return "Mod 3";
+			case FolderCondition::Hurt: return "Hurt";
+			case FolderCondition::Human: return "Human";
 			default: return nullptr;
 			}
 		}
@@ -125,47 +110,11 @@ namespace KnvseMenu
 			return !set.anims.empty() ? set.anims[0].path : set.additiveAnimPath;
 		}
 
-		// "2haaim (1st, female)": the form is the one shown
-		std::string DescribeSetBrief(const Overrides::SetView& view)
+		// "1st Person, Female": the form is the one shown, the row has the animation's name
+		std::string DescribePerspective(const Overrides::SetView& view)
 		{
 			const char* folder = DescribeFolderCondition(view.set->folderCondition);
-			return std::format("{} ({}{}{})", sv::get_file_stem(PathOf(*view.set)), view.firstPerson ? "1st" : "3rd", folder ? ", " : "", folder ? folder : "");
-		}
-
-		// An origin's name where little room is left: its first folder
-		std::string ShortName(const OverrideOrigin* origin)
-		{
-			if (!origin)
-				return "?";
-			std::string_view name = origin->name;
-			if (const auto separator = name.find('\\'); separator != std::string_view::npos && origin->kind != OverrideOrigin::Kind::Script)
-				name = name.substr(0, separator);
-			constexpr size_t kMaxLength = 24;
-			return name.size() > kMaxLength ? std::format("{}..", name.substr(0, kMaxLength - 2)) : std::string(name);
-		}
-
-		// a file's path from its origin's folder on
-		std::string_view RelativePath(const OverrideOrigin& origin, std::string_view path)
-		{
-			const auto folder = std::format(R"(animgroupoverride\{}\)", origin.name);
-			if (sv::starts_with_ci(path, folder))
-				return path.substr(folder.size());
-			return path;
-		}
-
-		std::string FileTags(const AnimPath& anim)
-		{
-			std::string tags;
-			const auto add = [&](const char* tag) { tags += tags.empty() ? tag : std::format(", {}", tag); };
-			if (anim.isStartAnim)
-				add("start");
-			if (anim.isStopAnim)
-				add("stop");
-			if (anim.partialReload)
-				add("partial");
-			if (anim.isAmmoSwap)
-				add("ammo swap");
-			return tags;
+			return std::format("{} Person{}{}", view.firstPerson ? "1st" : "3rd", folder ? ", " : "", folder ? folder : "");
 		}
 
 		Row::Check FilesCheck(const SavedAnims& set)
@@ -182,33 +131,7 @@ namespace KnvseMenu
 				|| (!set.additiveAnimPath.empty() && sv::contains_ci(set.additiveAnimPath, filter));
 		}
 
-		bool Apply()
-		{
-			Overrides::ApplyPrefs();
-			return true;
-		}
-
-		bool ReloadFiles()
-		{
-			auto* player = PlayerCharacter::GetSingleton();
-			if (!player || !player->baseProcess)
-				return false;
-			ReloadOverrideFiles();
-			return true;
-		}
-
-		void SaveChoices()
-		{
-			if (!OverridePrefs::HasChanges())
-				return;
-			OverridePrefs::Save();
-			// the animations playing now come from the sets as they were
-			auto* player = PlayerCharacter::GetSingleton();
-			if (player && player->parentCell && player->baseProcess)
-				player->RestartAnims();
-		}
-
-		// What the registry has, by form (what sets are registered for) and by origin, made again after it changed
+		// What the registry has, by form (what sets are registered for) and source, made again after it changed
 		class Catalog
 		{
 		public:
@@ -223,10 +146,10 @@ namespace KnvseMenu
 				UInt32 latest = 0;
 				// disabled by the user for this form
 				bool formDisabled = false;
-				// of its sets: those that may play, and of these the ones no other origin's set is tried before
-				// without a condition
-				size_t numPlayable = 0;
-				size_t numPlaying = 0;
+				// whether a set of its may play that no other origin's set is tried before without a condition
+				bool plays = false;
+
+				bool IsOff() const { return formDisabled || origin->userDisabled.load(std::memory_order_relaxed); }
 			};
 
 			struct Form
@@ -234,24 +157,11 @@ namespace KnvseMenu
 				UInt32 identifier = 0;
 				bool isModIndex = false;
 				Category category = Category::Other;
-				// its name; "weapon Service Rifle 0001EC17"
 				std::string name;
-				std::string label;
 				// OverridePrefs' key
 				std::string key;
 				// in the order they are tried for the form
 				std::vector<Source> sources;
-				size_t numSets = 0;
-			};
-
-			struct Origin
-			{
-				const OverrideOrigin* origin = nullptr;
-				int rank = 0;
-				UInt32 latest = 0;
-				// its forms by category and name: (index of forms, index of the form's sources)
-				std::vector<std::pair<size_t, size_t>> forms;
-				size_t numSets = 0;
 			};
 
 			// Where a set is in its stack
@@ -267,10 +177,6 @@ namespace KnvseMenu
 
 			// in category and name order
 			std::vector<Form> forms;
-			// in the default order
-			std::vector<Origin> origins;
-
-			void Invalidate() { generation = 0; }
 
 			void Update()
 			{
@@ -278,11 +184,9 @@ namespace KnvseMenu
 					return;
 				generation = Overrides::Generation();
 				forms.clear();
-				origins.clear();
 				stacks.clear();
 				pathForms.clear();
 				std::map<std::pair<UInt32, bool>, size_t> formIndices;
-				std::unordered_map<const OverrideOrigin*, size_t> originIndices;
 				Overrides::ForEachSet([&](const Overrides::SetView& view)
 				{
 					const auto& set = *view.set;
@@ -292,7 +196,6 @@ namespace KnvseMenu
 					if (newForm)
 						forms.push_back({ .identifier = view.identifier, .isModIndex = view.isModIndex });
 					auto& form = forms[formIter->second];
-					++form.numSets;
 					auto source = std::ranges::find(form.sources, set.origin, &Source::origin);
 					if (source == form.sources.end())
 						source = form.sources.insert(form.sources.end(), Source{ .origin = set.origin });
@@ -302,13 +205,6 @@ namespace KnvseMenu
 					source->originRank = set.origin->rank;
 					source->formDisabled = set.formDisabled.load(std::memory_order_relaxed);
 					source->latest = (std::max)(source->latest, set.sequence);
-
-					const auto [originIter, newOrigin] = originIndices.try_emplace(set.origin, origins.size());
-					if (newOrigin)
-						origins.push_back({ .origin = set.origin, .rank = set.origin->rank });
-					auto& origin = origins[originIter->second];
-					origin.latest = (std::max)(origin.latest, set.sequence);
-					++origin.numSets;
 
 					stacks[{ view.identifier, view.isModIndex, view.firstPerson, view.groupId }].push_back(view);
 					const std::pair formId(view.identifier, view.isModIndex);
@@ -325,9 +221,7 @@ namespace KnvseMenu
 				for (auto& form : forms)
 				{
 					form.category = CategoryOf(form.identifier, form.isModIndex);
-					form.name = form.category == Category::Everyone ? kCategoryNames[static_cast<size_t>(Category::Everyone)]
-						: DescribeIdentifier(form.identifier, form.isModIndex, true);
-					form.label = DescribeIdentifier(form.identifier, form.isModIndex);
+					form.name = NameOf(form.identifier, form.isModIndex);
 					form.key = Overrides::FormKey(form.identifier, form.isModIndex);
 					std::ranges::sort(form.sources, [](const Source& a, const Source& b)
 					{
@@ -340,12 +234,11 @@ namespace KnvseMenu
 							return std::tuple(sv::get_file_stem(PathOf(*a.set)), a.firstPerson, a.set->folderCondition)
 								< std::tuple(sv::get_file_stem(PathOf(*b.set)), b.firstPerson, b.set->folderCondition);
 						});
-						for (const auto& view : source.sets)
+						source.plays = std::ranges::any_of(source.sets, [&](const Overrides::SetView& view)
 						{
 							const auto status = StatusOf(view);
-							source.numPlayable += status.playable;
-							source.numPlaying += status.playable && !status.overridden;
-						}
+							return status.playable && !status.overridden;
+						});
 					}
 				}
 				std::ranges::sort(forms, [](const Form& a, const Form& b)
@@ -356,20 +249,6 @@ namespace KnvseMenu
 					const auto nameB = ToLower(b.name);
 					return nameA != nameB ? nameA < nameB : a.identifier < b.identifier;
 				});
-
-				std::ranges::sort(origins, [](const Origin& a, const Origin& b)
-				{
-					return std::tuple(a.rank, a.latest) > std::tuple(b.rank, b.latest);
-				});
-				originIndices.clear();
-				for (size_t i = 0; i < origins.size(); ++i)
-					originIndices[origins[i].origin] = i;
-				for (size_t formIndex = 0; formIndex < forms.size(); ++formIndex)
-				{
-					const auto& sources = forms[formIndex].sources;
-					for (size_t sourceIndex = 0; sourceIndex < sources.size(); ++sourceIndex)
-						origins[originIndices[sources[sourceIndex].origin]].forms.emplace_back(formIndex, sourceIndex);
-				}
 			}
 
 			Status StatusOf(const Overrides::SetView& view) const
@@ -377,7 +256,7 @@ namespace KnvseMenu
 				Status status{ .playable = IsPlayable(*view.set) };
 				if (!status.playable)
 					return status;
-				for (const auto& other : Stack(view))
+				for (const auto& other : stacks.at({ view.identifier, view.isModIndex, view.firstPerson, view.groupId }))
 				{
 					if (other.set == view.set)
 						break;
@@ -395,20 +274,6 @@ namespace KnvseMenu
 				return status;
 			}
 
-			// Whether the set plays whenever the other would: no script condition, and a subfolder that holds when the
-			// other's does
-			static bool Covers(const SavedAnims& set, const SavedAnims& other)
-			{
-				return set.conditionScriptText.empty() && !set.conditionScript.load(std::memory_order_relaxed)
-					&& (set.folderCondition == FolderCondition::None || set.folderCondition == other.folderCondition);
-			}
-
-			// the sets of the view's stack, the one tried first first
-			const std::vector<Overrides::SetView>& Stack(const Overrides::SetView& view) const
-			{
-				return stacks.at({ view.identifier, view.isModIndex, view.firstPerson, view.groupId });
-			}
-
 			// how many forms have sets with the file
 			size_t NumFormsUsing(std::string_view path) const
 			{
@@ -422,66 +287,66 @@ namespace KnvseMenu
 			}
 
 		private:
+			// Whether the set plays whenever the other would: no script condition, and a subfolder that holds when the
+			// other's does
+			static bool Covers(const SavedAnims& set, const SavedAnims& other)
+			{
+				return set.conditionScriptText.empty() && !set.conditionScript.load(std::memory_order_relaxed)
+					&& (set.folderCondition == FolderCondition::None || set.folderCondition == other.folderCondition);
+			}
+
 			using StackKey = std::tuple<UInt32, bool, bool, UInt16>;
 
 			UInt32 generation = 0;
+			// the sets of each stack, the one tried first first
 			std::map<StackKey, std::vector<Overrides::SetView>> stacks;
 			// pooled path -> the forms (identifier, is mod index) it is registered for
 			std::unordered_map<std::string_view, std::vector<std::pair<UInt32, bool>>> pathForms;
 		};
 
-		std::string DescribeSourceStatus(const Catalog::Source& source)
+		std::string DescribeForm(const Catalog::Form& form)
 		{
-			if (source.origin->userDisabled.load(std::memory_order_relaxed))
-				return "disabled globally";
-			if (source.formDisabled || !source.numPlayable)
-				return "disabled";
-			if (source.numPlaying == source.numPlayable)
-				return "active";
-			if (!source.numPlaying)
-				return "overridden";
-			return std::format("{} of {} active", source.numPlaying, source.numPlayable);
+			switch (form.category)
+			{
+			case Category::Everyone: return "Every actor";
+			case Category::Mods: return std::format("Every form of {}", form.name);
+			default: return std::format("Form ID {:08X}", form.identifier);
+			}
 		}
 
-		std::string DescribeSetStatus(const Catalog::Status& status)
+		// A file's path with its source's folder as it is on disk: paths are kept in lower case
+		std::string DescribePath(const OverrideOrigin& origin, std::string_view path)
 		{
-			if (!status.playable)
-				return "disabled";
-			if (!status.above)
-				return "active";
-			return status.overridden ? "overridden" : "partly overridden";
+			const auto folder = std::format(R"(animgroupoverride\{}\)", origin.name);
+			if (sv::starts_with_ci(path, folder))
+				return std::format(R"(AnimGroupOverride\{}\{})", origin.name, path.substr(folder.size()));
+			return std::string(path);
 		}
 
-		std::string DescribeSetDetails(const Catalog& catalog, const Overrides::SetView& view)
+		std::string DescribeSet(const Catalog& catalog, const Overrides::SetView& view)
 		{
 			const auto& set = *view.set;
-			auto text = set.anims.size() == 1 ? std::string(set.anims[0].path) : std::string(sv::get_file_stem(PathOf(set)));
-			text += view.firstPerson ? "\n1st person" : "\n3rd person";
-			if (set.anims.size() > 1)
-				text += std::format(", {} variants ({})", set.anims.size(), set.hasOrder ? "in order" : "random");
-			if (const char* folder = DescribeFolderCondition(set.folderCondition))
-				text += std::format(", {} only", folder);
-			if (!set.conditionScriptText.empty())
-				text += std::format("\nCondition: {}", set.conditionScriptText);
-			else if (set.conditionScript.load(std::memory_order_relaxed))
-				text += "\nCondition: script";
-			if (set.conditionFailed.load(std::memory_order_relaxed))
-				text += "\nCondition has errors";
-			if (set.disabled.load(std::memory_order_relaxed))
-				text += "\nDisabled by a script";
+			auto text = set.anims.size() > 1 ? std::format("{} variants, {}", set.anims.size(), set.hasOrder ? "played in order" : "picked at random")
+				: DescribePath(*set.origin, PathOf(set));
 			if (const auto status = catalog.StatusOf(view); status.above)
 			{
 				const auto& name = status.above->origin ? status.above->origin->name : "?";
-				text += status.overridden ? std::format("\nOverridden by {}", name) : std::format("\nOverridden by {} when its condition is met", name);
+				text += status.overridden ? std::format("\nOverridden by {}.", name) : std::format("\nOverridden by {} when its condition is met.", name);
 			}
+			if (set.disabled.load(std::memory_order_relaxed))
+				text += "\nDisabled by a script.";
+			if (set.conditionFailed.load(std::memory_order_relaxed))
+				text += "\nIts condition failed to compile.";
+			else if (!set.conditionScriptText.empty())
+				text += std::format("\nCondition: {}", set.conditionScriptText);
 			return text;
 		}
 
-		std::string DescribeFile(const Catalog& catalog, std::string_view path)
+		std::string DescribeFile(const Catalog& catalog, const OverrideOrigin& origin, std::string_view path)
 		{
-			auto text = std::string(path);
+			auto text = DescribePath(origin, path);
 			if (const auto numForms = catalog.NumFormsUsing(path); numForms > 1)
-				text += std::format("\nAlso used by {} other {}", numForms - 1, numForms == 2 ? "form" : "forms");
+				text += std::format("\nShared with {} other {}.", numForms - 1, numForms == 2 ? "form" : "forms");
 			return text;
 		}
 
@@ -508,40 +373,14 @@ namespace KnvseMenu
 				SetFileEnabled(catalog, anim.path, !allEnabled);
 		}
 
-		std::string DescribeCategory(const Catalog& catalog, Category category)
-		{
-			size_t numForms = 0;
-			size_t numShared = 0;
-			for (const auto& form : catalog.forms)
-			{
-				if (form.category != category)
-					continue;
-				++numForms;
-				numShared += form.sources.size() > 1;
-			}
-			return std::format("{} {}, {} with multiple sources", numForms, numForms == 1 ? "form" : "forms", numShared);
-		}
-
-		std::string Count(size_t number, const char* singular, const char* plural)
-		{
-			return std::format("{} {}", number, number == 1 ? singular : plural);
-		}
-
-		// The forms AnimGroupOverride animations are registered for (weapons, actors, races, a mod's actors, everyone),
-		// and for the one selected the sources that animate it, in the order they are tried, with their animations and
-		// files. Per form the user orders the sources and turns them off (OverridePrefs::FormPrefs): one author's
-		// animations for a weapon over another's
+		// The forms AnimGroupOverride animations are registered for (weapons, actors, races, a mod's forms, everyone),
+		// and for the one selected the sources that animate it (a folder, a script's mod) in the order they are tried,
+		// with their animations and files. Per form the user orders the sources and turns them off
+		// (OverridePrefs::FormPrefs): one author's animations for a weapon over another's
 		class AnimationsPage final : public Page
 		{
 		public:
 			const char* GetTitle() const override { return "Animations"; }
-
-			std::string GetHeading(Side side) const override
-			{
-				if (side == Side::Left)
-					return "Forms";
-				return selectedForm ? std::format("Sources for {}", selectedForm->name) : "Sources";
-			}
 
 			void Build(const Context& context, std::vector<Row>& left, std::vector<Row>& right) override
 			{
@@ -550,39 +389,40 @@ namespace KnvseMenu
 				const auto filter = context.filter;
 				for (size_t category = 0; category < static_cast<size_t>(Category::Count); ++category)
 				{
-					const auto headingIndex = left.size();
 					// everyone's sets are one form: no heading over it
 					const bool headed = category != static_cast<size_t>(Category::Everyone);
-					size_t numShown = 0;
+					bool any = false;
 					for (size_t formIndex = 0; formIndex < catalog.forms.size(); ++formIndex)
 					{
 						const auto& form = catalog.forms[formIndex];
 						if (static_cast<size_t>(form.category) != category || !Matches(form, filter))
 							continue;
-						if (!numShown++ && headed)
+						if (!any && headed)
 						{
 							left.push_back({ .text = kCategoryNames[category], .dim = true, .heading = true });
-							leftRows.push_back({ static_cast<Category>(category), -1 });
+							leftRows.push_back(-1);
 						}
-						const bool playing = std::ranges::any_of(form.sources, [](const Catalog::Source& source) { return source.numPlaying != 0; });
-						left.push_back({ .text = form.name,
-							.value = form.sources.size() > 1 ? std::format("{} sources", form.sources.size()) : "", .dim = !playing, .indent = headed });
-						leftRows.push_back({ form.category, static_cast<int>(formIndex) });
+						any = true;
+						// the number of sources where there is a choice between them, as the game's lists count items
+						left.push_back({ .text = form.sources.size() > 1 ? std::format("{} ({})", form.name, form.sources.size()) : form.name,
+							.dim = std::ranges::none_of(form.sources, &Catalog::Source::plays), .indent = headed });
+						leftRows.push_back(static_cast<int>(formIndex));
 					}
-					if (numShown && headed)
-						left[headingIndex].value = std::format("{}", numShown);
 				}
 				if (leftRows.empty())
-					left.push_back({ .text = filter.empty() ? "None installed" : "No matches", .dim = true });
+				{
+					left.push_back({ .text = filter.empty() ? "No animations installed" : "No matches", .dim = true, .heading = true });
+					leftRows.push_back(-1);
+				}
 
 				rightRows.clear();
 				sourceRows.clear();
-				selectedForm = context.leftRow < static_cast<int>(leftRows.size()) && leftRows[context.leftRow].form >= 0
-					? &catalog.forms[leftRows[context.leftRow].form] : nullptr;
+				selectedForm = context.leftRow < static_cast<int>(leftRows.size()) && leftRows[context.leftRow] >= 0
+					? &catalog.forms[leftRows[context.leftRow]] : nullptr;
 				if (!selectedForm)
 					return;
 				const auto& form = *selectedForm;
-				const bool showAll = filter.empty() || sv::contains_ci(form.label, filter);
+				const bool showAll = filter.empty() || sv::contains_ci(form.name, filter);
 				sourceRows.assign(form.sources.size(), -1);
 				for (size_t sourceIndex = 0; sourceIndex < form.sources.size(); ++sourceIndex)
 				{
@@ -590,10 +430,9 @@ namespace KnvseMenu
 					const bool showSets = showAll || sv::contains_ci(source.origin->name, filter);
 					if (!showSets && std::ranges::none_of(source.sets, [&](const Overrides::SetView& view) { return SetMatches(*view.set, filter); }))
 						continue;
-					const bool off = source.formDisabled || source.origin->userDisabled.load(std::memory_order_relaxed);
 					sourceRows[sourceIndex] = static_cast<int>(right.size());
-					right.push_back({ .text = source.origin->name, .value = DescribeSourceStatus(source),
-						.check = source.formDisabled ? Row::Check::Off : Row::Check::On, .dim = off });
+					right.push_back({ .text = source.origin->name, .check = source.IsOff() ? Row::Check::Off : Row::Check::On,
+						.arrows = form.sources.size() > 1 ? Row::Arrows::Order : Row::Arrows::None, .dim = !source.plays });
 					rightRows.push_back({ sourceIndex, -1, kSetRow });
 					for (size_t setIndex = 0; setIndex < source.sets.size(); ++setIndex)
 					{
@@ -602,70 +441,43 @@ namespace KnvseMenu
 						if (!showSets && !SetMatches(set, filter))
 							continue;
 						const auto status = catalog.StatusOf(view);
-						right.push_back({ .text = DescribeSetBrief(view), .value = DescribeSetStatus(status), .check = FilesCheck(set),
-							.dim = !status.playable || status.overridden, .indent = 1 });
+						const bool dim = !status.playable || status.overridden;
+						right.push_back({ .text = std::string(sv::get_file_stem(PathOf(set))), .value = DescribePerspective(view),
+							.check = FilesCheck(set), .dim = dim, .indent = 1 });
 						rightRows.push_back({ sourceIndex, static_cast<int>(setIndex), kSetRow });
-						if (set.anims.size() > 1)
+						if (set.anims.size() < 2)
+							continue;
+						for (size_t fileIndex = 0; fileIndex < set.anims.size(); ++fileIndex)
 						{
-							for (size_t fileIndex = 0; fileIndex < set.anims.size(); ++fileIndex)
-							{
-								const auto& anim = set.anims[fileIndex];
-								const bool enabled = set.IsFileEnabled(anim);
-								right.push_back({ .text = std::string(RelativePath(*source.origin, anim.path)), .value = FileTags(anim),
-									.check = enabled ? Row::Check::On : Row::Check::Off, .dim = !status.playable || status.overridden || !enabled, .indent = 2 });
-								rightRows.push_back({ sourceIndex, static_cast<int>(setIndex), static_cast<int>(fileIndex) });
-							}
-						}
-						if (!set.additiveAnimPath.empty())
-						{
-							right.push_back({ .text = std::string(RelativePath(*source.origin, set.additiveAnimPath)), .value = "additive",
-								.dim = !status.playable || status.overridden, .indent = 2 });
-							rightRows.push_back({ sourceIndex, static_cast<int>(setIndex), kAdditiveRow });
+							const auto& anim = set.anims[fileIndex];
+							const bool enabled = set.IsFileEnabled(anim);
+							right.push_back({ .text = std::string(sv::get_file_name(anim.path)),
+								.check = enabled ? Row::Check::On : Row::Check::Off, .dim = dim || !enabled, .indent = 2 });
+							rightRows.push_back({ sourceIndex, static_cast<int>(setIndex), static_cast<int>(fileIndex) });
 						}
 					}
 				}
 			}
 
+			std::string GetHeading() const override
+			{
+				return selectedForm ? selectedForm->name : std::string();
+			}
+
 			std::string Describe(Side side, int row) const override
 			{
 				if (side == Side::Left)
-				{
-					if (row >= static_cast<int>(leftRows.size()))
-						return {};
-					const auto& leftRow = leftRows[row];
-					if (leftRow.form < 0)
-						return DescribeCategory(catalog, leftRow.category);
-					return DescribeForm(catalog.forms[leftRow.form]);
-				}
+					return row < static_cast<int>(leftRows.size()) && leftRows[row] >= 0 ? DescribeForm(catalog.forms[leftRows[row]]) : std::string();
 				if (!selectedForm || row >= static_cast<int>(rightRows.size()))
 					return {};
 				const auto& [sourceIndex, setIndex, fileIndex] = rightRows[row];
 				const auto& source = selectedForm->sources[sourceIndex];
 				if (setIndex < 0)
-					return DescribeSource(source);
+					return DescribeOrigin(*source.origin);
 				const auto& view = source.sets[setIndex];
 				if (fileIndex >= 0)
-					return DescribeFile(catalog, view.set->anims[fileIndex].path);
-				if (fileIndex == kAdditiveRow)
-					return std::format("{}\nAdditive", view.set->additiveAnimPath);
-				return DescribeSetDetails(catalog, view);
-			}
-
-			std::string GetHelp() const override
-			{
-				return "Enter: toggle   Home/End: move   Del: reset form";
-			}
-
-			std::string GetButton(int button) const override
-			{
-				switch (button)
-				{
-				case 0: return "Move up";
-				case 1: return "Move down";
-				case 2: return "Reset order";
-				case 3: return "Reload files";
-				default: return {};
-				}
+					return DescribeFile(catalog, *source.origin, view.set->anims[fileIndex].path);
+				return DescribeSet(catalog, view);
 			}
 
 			bool Activate(Side side, int row) override
@@ -676,115 +488,28 @@ namespace KnvseMenu
 				const auto& source = selectedForm->sources[sourceIndex];
 				if (setIndex < 0)
 				{
-					OverridePrefs::SetFormOriginDisabled(selectedForm->key, source.origin->name, !source.formDisabled);
-					return Apply();
+					// a source turned off everywhere (in kNVSE_overrides.json) comes back on everywhere
+					const bool enable = source.IsOff();
+					if (enable)
+						OverridePrefs::SetOriginDisabled(source.origin->name, false);
+					OverridePrefs::SetFormOriginDisabled(selectedForm->key, source.origin->name, !enable);
 				}
-				const auto& set = *source.sets[setIndex].set;
-				if (fileIndex == kSetRow)
+				else if (const auto& set = *source.sets[setIndex].set; fileIndex == kSetRow)
 					ToggleFiles(catalog, set);
-				else if (fileIndex >= 0)
+				else
 				{
 					const auto& anim = set.anims[fileIndex];
 					SetFileEnabled(catalog, anim.path, !set.IsFileEnabled(anim));
 				}
-				else
-					return false;
-				return Apply();
-			}
-
-			bool Press(int button, Side side, int row, int& selectedRow) override
-			{
-				switch (button)
-				{
-				case 0:
-				case 1:
-					if (side != Side::Right || !selectedForm || row >= static_cast<int>(rightRows.size()))
-						return false;
-					return Move(row, button == 0 ? -1 : 1, selectedRow);
-				case 2:
-					if (!selectedForm)
-						return false;
-					OverridePrefs::SetFormOrder(selectedForm->key, {});
-					return Apply();
-				case 3:
-					if (!ReloadFiles())
-						return false;
-					catalog.Invalidate();
-					return true;
-				default:
-					return false;
-				}
-			}
-
-			bool Reset(Side side, int row) override
-			{
-				if (!selectedForm)
-					return false;
-				OverridePrefs::ResetForm(selectedForm->key);
-				return Apply();
-			}
-
-			void Close() override
-			{
-				SaveChoices();
-			}
-
-		private:
-			static constexpr int kSetRow = -1;
-			static constexpr int kAdditiveRow = -2;
-
-			// a row of the left list: a category's heading (form -1) or a form (index of the catalog's forms)
-			struct LeftRow
-			{
-				Category category;
-				int form;
-			};
-
-			// a row of the right list: a source (set -1), one of its sets (file kSetRow), one of the set's files (index
-			// into anims), or its additive file (kAdditiveRow)
-			struct RightRow
-			{
-				size_t source;
-				int set;
-				int file;
-			};
-
-			static bool Matches(const Catalog::Form& form, std::string_view filter)
-			{
-				return filter.empty() || sv::contains_ci(form.label, filter) || sv::contains_ci(kCategoryNames[static_cast<size_t>(form.category)], filter)
-					|| std::ranges::any_of(form.sources, [&](const Catalog::Source& source)
-					{
-						return sv::contains_ci(source.origin->name, filter)
-							|| std::ranges::any_of(source.sets, [&](const Overrides::SetView& view) { return SetMatches(*view.set, filter); });
-					});
-			}
-
-			std::string DescribeForm(const Catalog::Form& form) const
-			{
-				auto text = std::format("{}\n{}, {}", form.label, Count(form.sources.size(), "source", "sources"), Count(form.numSets, "animation", "animations"));
-				const auto prefs = OverridePrefs::GetForm(form.key);
-				if (!prefs.order.empty())
-					text += "\nCustom order";
-				if (!prefs.disabledOrigins.empty())
-					text += std::format("\n{} disabled", Count(prefs.disabledOrigins.size(), "source", "sources"));
-				return text;
-			}
-
-			std::string DescribeSource(const Catalog::Source& source) const
-			{
-				auto text = DescribeOrigin(*source.origin);
-				if (source.origin->userDisabled.load(std::memory_order_relaxed))
-					text += "\nDisabled for all forms";
-				else if (source.formDisabled)
-					text += "\nDisabled for this form";
-				else
-					text += std::format("\n{} of {} animations active", source.numPlaying, source.sets.size());
-				return text;
+				Overrides::ApplyPrefs();
+				return true;
 			}
 
 			// Moves the source of the row past the next source shown that way, for the selected form only
-			bool Move(int row, int direction, int& selectedRow)
+			bool Adjust(Side side, int row, int direction, int& selectedRow) override
 			{
+				if (side != Side::Right || !selectedForm || row >= static_cast<int>(rightRows.size()) || rightRows[row].set >= 0)
+					return false;
 				const auto& form = *selectedForm;
 				const auto from = rightRows[row].source;
 				// the sources shown, in order
@@ -806,229 +531,85 @@ namespace KnvseMenu
 				order.erase(order.begin() + from);
 				order.insert(order.begin() + to, std::move(name));
 
-				// the selection stays on its row of the source: the rows of the two sources swap
+				// the selection stays on the source: the rows of the two sources swap
 				const auto rowsOf = [&](size_t source)
 				{
 					const auto next = std::ranges::find_if(shown, [&](size_t other) { return sourceRows[other] > sourceRows[source]; });
 					return (next != shown.end() ? sourceRows[*next] : static_cast<int>(rightRows.size())) - sourceRows[source];
 				};
-				const int firstRow = (std::min)(sourceRows[from], sourceRows[to]);
-				selectedRow = (direction < 0 ? firstRow : firstRow + rowsOf(to)) + (row - sourceRows[from]);
+				selectedRow = direction < 0 ? sourceRows[to] : sourceRows[from] + rowsOf(to);
 
 				OverridePrefs::SetFormOrder(form.key, std::move(order));
-				return Apply();
+				Overrides::ApplyPrefs();
+				return true;
 			}
 
-			Catalog catalog;
-			std::vector<LeftRow> leftRows;
-			std::vector<RightRow> rightRows;
-			// per source of the selected form: its row, -1 when the filter hides it
-			std::vector<int> sourceRows;
-			const Catalog::Form* selectedForm = nullptr;
-		};
-
-		// The sources of AnimGroupOverride animations (folders, JSON entries, scripts) in the default order, and for
-		// the one selected the forms it animates. The user turns sources off everywhere or for one form, and orders them
-		// for the forms that have no order of their own
-		class SourcesPage final : public Page
-		{
-		public:
-			const char* GetTitle() const override { return "Sources"; }
-
-			std::string GetHeading(Side side) const override
+			// the selected form: the default order, every source and file on
+			bool Reset(Side side, int row) override
 			{
-				return side == Side::Left ? "Sources" : "Used by";
-			}
-
-			void Build(const Context& context, std::vector<Row>& left, std::vector<Row>& right) override
-			{
-				catalog.Update();
-				const auto filter = context.filter;
-				shownOrigins.clear();
-				for (size_t i = 0; i < catalog.origins.size(); ++i)
+				if (!selectedForm)
+					return false;
+				OverridePrefs::ResetForm(selectedForm->key);
+				for (const auto& source : selectedForm->sources)
 				{
-					if (Matches(catalog.origins[i], filter))
-						shownOrigins.push_back(i);
-				}
-				for (const auto index : shownOrigins)
-				{
-					const auto& origin = catalog.origins[index];
-					const bool disabled = origin.origin->userDisabled.load(std::memory_order_relaxed);
-					left.push_back({ .text = origin.origin->name,
-						.value = Count(origin.forms.size(), "form", "forms"),
-						.check = disabled ? Row::Check::Off : Row::Check::On, .dim = disabled });
-				}
-				if (shownOrigins.empty())
-					left.push_back({ .text = filter.empty() ? "None installed" : "No matches", .dim = true });
-
-				rightRows.clear();
-				selectedOrigin = context.leftRow < static_cast<int>(shownOrigins.size()) ? &catalog.origins[shownOrigins[context.leftRow]] : nullptr;
-				if (!selectedOrigin)
-					return;
-				const bool showAll = filter.empty() || sv::contains_ci(selectedOrigin->origin->name, filter);
-				std::optional<Category> category;
-				for (const auto& [formIndex, sourceIndex] : selectedOrigin->forms)
-				{
-					const auto& form = catalog.forms[formIndex];
-					const auto& source = form.sources[sourceIndex];
-					if (!showAll && !sv::contains_ci(form.label, filter)
-						&& std::ranges::none_of(source.sets, [&](const Overrides::SetView& view) { return SetMatches(*view.set, filter); }))
-						continue;
-					if (category != form.category)
+					for (const auto& view : source.sets)
 					{
-						category = form.category;
-						right.push_back({ .text = kCategoryNames[static_cast<size_t>(form.category)], .dim = true, .heading = true });
-						rightRows.push_back({ form.category, -1, 0 });
+						for (const auto& anim : view.set->anims)
+						{
+							if (!view.set->IsFileEnabled(anim))
+								SetFileEnabled(catalog, anim.path, true);
+						}
 					}
-					right.push_back({ .text = form.name, .value = DescribeSourceStatus(source),
-						.check = source.formDisabled ? Row::Check::Off : Row::Check::On,
-						.dim = source.formDisabled || source.origin->userDisabled.load(std::memory_order_relaxed), .indent = 1 });
-					rightRows.push_back({ form.category, static_cast<int>(formIndex), sourceIndex });
 				}
-			}
-
-			std::string Describe(Side side, int row) const override
-			{
-				if (side == Side::Left)
-				{
-					if (row >= static_cast<int>(shownOrigins.size()))
-						return {};
-					const auto& origin = catalog.origins[shownOrigins[row]];
-					auto text = std::format("{}\n{}, {}", DescribeOrigin(*origin.origin), Count(origin.forms.size(), "form", "forms"),
-						Count(origin.numSets, "animation", "animations"));
-					if (origin.origin->userDisabled.load(std::memory_order_relaxed))
-						text += "\nDisabled for all forms";
-					return text;
-				}
-				if (!selectedOrigin || row >= static_cast<int>(rightRows.size()))
-					return {};
-				const auto& rightRow = rightRows[row];
-				if (rightRow.form < 0)
-					return DescribeCategory(catalog, rightRow.category);
-				const auto& form = catalog.forms[rightRow.form];
-				const auto& source = form.sources[rightRow.source];
-				auto text = std::format("{}\n{} of {} animations active", form.label, source.numPlaying, source.sets.size());
-				if (source.formDisabled)
-					text += "\nDisabled for this form";
-				return text;
-			}
-
-			std::string GetHelp() const override
-			{
-				return "Enter: toggle   Home/End: move";
-			}
-
-			std::string GetButton(int button) const override
-			{
-				switch (button)
-				{
-				case 0: return "Move up";
-				case 1: return "Move down";
-				case 2: return "Reset order";
-				case 3: return "Reload files";
-				default: return {};
-				}
-			}
-
-			bool Activate(Side side, int row) override
-			{
-				if (side == Side::Left)
-				{
-					if (row >= static_cast<int>(shownOrigins.size()))
-						return false;
-					const auto& origin = *catalog.origins[shownOrigins[row]].origin;
-					OverridePrefs::SetOriginDisabled(origin.name, !origin.userDisabled.load(std::memory_order_relaxed));
-					return Apply();
-				}
-				if (!selectedOrigin || row >= static_cast<int>(rightRows.size()) || rightRows[row].form < 0)
-					return false;
-				const auto& form = catalog.forms[rightRows[row].form];
-				const auto& source = form.sources[rightRows[row].source];
-				OverridePrefs::SetFormOriginDisabled(form.key, source.origin->name, !source.formDisabled);
-				return Apply();
-			}
-
-			bool Press(int button, Side side, int row, int& selectedRow) override
-			{
-				switch (button)
-				{
-				case 0:
-				case 1:
-					if (side != Side::Left || row >= static_cast<int>(shownOrigins.size()))
-						return false;
-					return Move(row, button == 0 ? -1 : 1, selectedRow);
-				case 2:
-					OverridePrefs::SetOrder({});
-					return Apply();
-				case 3:
-					if (!ReloadFiles())
-						return false;
-					catalog.Invalidate();
-					return true;
-				default:
-					return false;
-				}
+				Overrides::ApplyPrefs();
+				return true;
 			}
 
 			void Close() override
 			{
-				SaveChoices();
+				if (!OverridePrefs::HasChanges())
+					return;
+				OverridePrefs::Save();
+				// the animations playing now come from the sets as they were
+				auto* player = PlayerCharacter::GetSingleton();
+				if (player && player->parentCell && player->baseProcess)
+					player->RestartAnims();
 			}
 
 		private:
-			// a row of the right list: a category's heading (form -1) or a form (index of the catalog's forms) with the
-			// index of the selected origin among its sources
+			static constexpr int kSetRow = -1;
+
+			// a row of the right list: a source (set -1), one of its sets (file kSetRow), or one of the set's files (index
+			// into anims)
 			struct RightRow
 			{
-				Category category;
-				int form;
 				size_t source;
+				int set;
+				int file;
 			};
 
-			bool Matches(const Catalog::Origin& origin, std::string_view filter) const
+			static bool Matches(const Catalog::Form& form, std::string_view filter)
 			{
-				return filter.empty() || sv::contains_ci(origin.origin->name, filter)
-					|| std::ranges::any_of(origin.forms, [&](const std::pair<size_t, size_t>& entry)
+				return filter.empty() || sv::contains_ci(form.name, filter) || sv::contains_ci(kCategoryNames[static_cast<size_t>(form.category)], filter)
+					|| std::ranges::any_of(form.sources, [&](const Catalog::Source& source)
 					{
-						const auto& form = catalog.forms[entry.first];
-						return sv::contains_ci(form.label, filter)
-							|| std::ranges::any_of(form.sources[entry.second].sets, [&](const Overrides::SetView& view) { return SetMatches(*view.set, filter); });
+						return sv::contains_ci(source.origin->name, filter)
+							|| std::ranges::any_of(source.sets, [&](const Overrides::SetView& view) { return SetMatches(*view.set, filter); });
 					});
 			}
 
-			bool Move(int row, int direction, int& selectedRow)
-			{
-				std::vector<std::string> order;
-				for (const auto& origin : catalog.origins)
-					order.push_back(origin.origin->name);
-				const auto from = static_cast<int>(shownOrigins[row]);
-				// past the origins the filter hides
-				const int toRow = row + direction;
-				if (toRow < 0 || toRow >= static_cast<int>(shownOrigins.size()))
-					return false;
-				const auto to = static_cast<int>(shownOrigins[toRow]);
-				auto name = order[from];
-				order.erase(order.begin() + from);
-				order.insert(order.begin() + to, std::move(name));
-				OverridePrefs::SetOrder(std::move(order));
-				selectedRow = toRow;
-				return Apply();
-			}
-
 			Catalog catalog;
-			std::vector<size_t> shownOrigins;
-			const Catalog::Origin* selectedOrigin = nullptr;
+			// per row of the left list: the index of the catalog's form, -1 for a heading
+			std::vector<int> leftRows;
 			std::vector<RightRow> rightRows;
+			// per source of the selected form: its row, -1 when the filter hides it
+			std::vector<int> sourceRows;
+			const Catalog::Form* selectedForm = nullptr;
 		};
 	}
 
 	std::unique_ptr<Page> MakeAnimationsPage()
 	{
 		return std::make_unique<AnimationsPage>();
-	}
-
-	std::unique_ptr<Page> MakeSourcesPage()
-	{
-		return std::make_unique<SourcesPage>();
 	}
 }

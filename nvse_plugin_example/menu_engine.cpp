@@ -1,5 +1,6 @@
 #include "menu_engine.h"
 
+#include <cstddef>
 #include <cstring>
 
 #include "SafeWrite.h"
@@ -13,6 +14,17 @@ namespace MenuEngine
 		void* GetInterface()
 		{
 			return *reinterpret_cast<void**>(0x11D8A80);
+		}
+
+		// Menu::GetMaxDepth (0xA1DFB0) also puts the cursor above the deepest menu: a depth other than before marks the
+		// cursor's tile as moved, and the game's next update of the tiles (Tile::UpdateAll) then places the cursor
+		// where its tile is, the middle of the screen: where the mouse has it is in its model alone. The model has the
+		// new depth already, so the tile has nothing left to do: with the mark gone the cursor stays where it is.
+		void KeepCursorInPlace()
+		{
+			constexpr UInt32 kTileFlag_Position = 0x1;
+			if (auto* cursor = *reinterpret_cast<Tile**>(static_cast<char*>(GetInterface()) + 0x28))
+				cursor->flags &= ~kTileFlag_Position;
 		}
 
 		// The start menu's option (StartMenuOption, 0x10 bytes): a line of its lists
@@ -36,6 +48,39 @@ namespace MenuEngine
 		constexpr UInt32 kCreateCaseTable = 0x71F154;
 		constexpr UInt32 kCreateCaseIndices = 0x71F1EC;
 		constexpr UInt8 kDefaultCase = 37;
+
+		// A font file as the game loads it (FontData) and the letters in it (FontLetter)
+		struct FontLetter
+		{
+			UInt32 texture;
+			float uvs[8];
+			float width;
+			float height;
+			float leadingEdge;
+			float spacing;
+			float topEdge; // its top above the pen
+		};
+		static_assert(sizeof(FontLetter) == 0x38);
+		struct FontData
+		{
+			float baseLine;
+			UInt32 numTextures;
+			char textures[8][0x24];
+			FontLetter letters[0x100];
+		};
+		static_assert(offsetof(FontData, letters) == 0x128);
+		struct Font
+		{
+			UInt8 unk00[0x2C];
+			float height; // 0x2C: the base line plus how far the lowest letter goes below it
+			float maxDrop;
+			UInt32 lineOverlap;
+			FontData* data; // 0x38
+		};
+		static_assert(offsetof(Font, data) == 0x38);
+		// FontManager::pInstance, which begins with its fonts
+		constexpr UInt32 kFontManager = 0x11F33F8;
+		constexpr UInt32 kNumFonts = 8;
 
 		UInt32 s_menuId = 0;
 		Menu* (*s_create)() = nullptr;
@@ -166,14 +211,92 @@ namespace MenuEngine
 		CdeclCall(0x9FF8A0, name, value);
 	}
 
+	LetterPlacement GetLetterPlacement(UInt32 font)
+	{
+		auto* fonts = *reinterpret_cast<Font***>(kFontManager);
+		const auto* loaded = fonts && font >= 1 && font <= kNumFonts ? fonts[font - 1] : nullptr;
+		if (!loaded || !loaded->data)
+			return {};
+		// Font::CreateText (0xA12880) starts a text's pen 2 * (height - baseLine) below the tile's y, and a letter is
+		// drawn from topEdge above the pen down (Font::AddChar).
+		// The pen moves on by leadingEdge + width + spacing: a font whose letters have a margin in their cells (the
+		// start menu's, for its glow) overlaps the cells by it, half of it on each side of a letter
+		const auto& capital = loaded->data->letters['H'];
+		const float top = 2.0f * (loaded->height - loaded->data->baseLine) - capital.topEdge;
+		return { capital.leadingEdge - capital.spacing / 2.0f, top + capital.height / 2.0f };
+	}
+
 	float GetMaxDepth()
 	{
-		return StdCall<float>(0xA1DFB0);
+		const float depth = StdCall<float>(0xA1DFB0);
+		KeepCursorInPlace();
+		return depth;
 	}
 
 	void ShowSettingsList()
 	{
 		CdeclCall(0x7D0700); // MenuButton:Settings
+	}
+
+	namespace
+	{
+		// StartMenu::pMe and its tiles (from 0x28) by index: StartMenuButton, and its Settings list
+		constexpr UInt32 kStartMenu = 0x11DAAC0;
+		constexpr int kStartMenuTile_Settings = 1;
+
+		// The text of a button of the start menu: that of the game's text_box.xml, which interface mods' own versions
+		// of it name the same
+		Tile* GetStartMenuButtonText(StartMenuButton button)
+		{
+			auto* startMenu = *reinterpret_cast<char**>(kStartMenu);
+			auto* tile = startMenu ? *reinterpret_cast<Tile**>(startMenu + 0x28 + 4 * static_cast<int>(button)) : nullptr;
+			return FindTile(tile, "button_text");
+		}
+	}
+
+	void HideSettingsList()
+	{
+		// StartMenu::Fade's trait argument for the tile's _alpha, and its default time
+		constexpr UInt32 kTrait_Alpha = 0x80000000;
+		constexpr float kDefaultTime = -1.0f;
+		if (auto* startMenu = *reinterpret_cast<void**>(kStartMenu))
+			for (const int tile : { kStartMenuTile_Settings, static_cast<int>(StartMenuButton::Back) })
+				ThisStdCall(0x7D61E0, startMenu, tile, false, kTrait_Alpha, kDefaultTime);
+	}
+
+	UInt32 GetStartMenuColor()
+	{
+		// a tile is drawn in the color of the nearest tile above it that has one: a menu's tile has the HUD's
+		for (auto* tile = GetStartMenuButtonText(StartMenuButton::Back); tile; tile = tile->parent)
+		{
+			if (const auto* value = tile->GetValue(Tile::kTileValue_systemcolor))
+				return static_cast<UInt32>(value->num);
+		}
+		constexpr UInt32 kColor_HUD = 1;
+		return kColor_HUD;
+	}
+
+	UInt32 GetStartMenuButtonFont()
+	{
+		const auto font = static_cast<UInt32>(GetFloat(GetStartMenuButtonText(StartMenuButton::Back), Tile::kTileValue_font));
+		constexpr UInt32 kFont_StartMenu = 7;
+		return font >= 1 && font <= kNumFonts ? font : kFont_StartMenu;
+	}
+
+	std::optional<TextPlace> GetStartMenuButtonPlace(StartMenuButton button)
+	{
+		auto* text = GetStartMenuButtonText(button);
+		if (!text)
+			return std::nullopt;
+		// a text is drawn from its x to the right, around it, or up to it (Font::CreateText)
+		constexpr float kJustify_Center = 2.0f;
+		constexpr float kJustify_Right = 4.0f;
+		const float justify = GetFloat(text, Tile::kTileValue_justify);
+		const float width = GetFloat(text, Tile::kTileValue_width);
+		const float fromX = justify == kJustify_Right ? 0.0f : justify == kJustify_Center ? width / 2.0f : width;
+		const auto letters = GetLetterPlacement(static_cast<UInt32>(GetFloat(text, Tile::kTileValue_font)));
+		// Tile::GetRealX, GetRealY: on the screen, x and y being relative to the tiles above
+		return TextPlace{ ThisStdCall<float>(0xA013D0, text) + fromX + letters.left, ThisStdCall<float>(0xA01440, text) + letters.capsMiddle };
 	}
 
 	Menu::Menu()
@@ -193,7 +316,9 @@ namespace MenuEngine
 
 	void Menu::PrepForVisibility(bool stayHidden)
 	{
+		// asks for the depth again, now with this menu
 		ThisStdCall(0xA1DC20, this, stayHidden);
+		KeepCursorInPlace();
 	}
 
 	Tile* Menu::AddTileFromTemplate(Tile* parent, const char* templateName)

@@ -80,6 +80,8 @@ namespace Settings
         double max;
         // what the menu's arrows change it by: 0 for one (whole numbers) or a twentieth of the range
         double step;
+        // what the menu shows for the values min, min + 1, ...
+        std::span<const char* const> valueNames;
         const char* label;
         const char* category;
         Apply apply;
@@ -95,6 +97,8 @@ namespace Settings
     };
 
     std::span<const Setting> All();
+    // The settings' categories, in the menu's order
+    std::span<const char* const> Categories();
     // By INI key, or by the key without its type letter and a leading "Fix" (blendSmoothing, overlappingBlends);
     // case-insensitive
     const Setting* Find(std::string_view name);

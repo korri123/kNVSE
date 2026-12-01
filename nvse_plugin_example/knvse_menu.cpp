@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "bethesda/bethesda_types.h"
@@ -21,51 +23,81 @@ namespace KnvseMenu
 		// An ID not used by the game (the default case of MenuManager::CreateMenuByClass) or by Stewie's Tweaks (1069).
 		constexpr UInt32 kMenuId = 1072;
 		constexpr auto kXmlPath = R"(Data\Menus\kNVSE\knvse_menu.xml)";
-		constexpr int kNumPages = 5;
-		constexpr int kNumButtons = 4;
+		constexpr int kNumPages = 2;
+		// rows a turn of the mouse wheel or a click on a scroll arrow moves a list by
+		constexpr int kScrollStep = 3;
 
-		// <id> of the tiles that are clicked
+		// <id> of the tiles that are clicked (the lists themselves are 4 and 5, for the mouse wheel). Not 110 to 112:
+		// those are the game's (&glow_branch;, &noglow_branch;, &pipboymenu;), and a tile of id 111 is drawn white, as
+		// the search for a tile's <systemcolor> ends at it
 		enum TileId : int
 		{
-			kId_Close = 7,
-			kId_LeftPane = 4,
-			kId_RightPane = 5,
-			kId_Tab = 10, // 10-14
-			kId_Button = 20, // 20-23
+			kId_Defaults = 6,
+			kId_Back = 7,
+			kId_Tab = 10, // 10-11
 			kId_LeftRow = 100,
 			kId_RightRow = 101,
 			kId_Less = 102,
 			kId_More = 103,
 			kId_Check = 104,
+			kId_ScrollUp = 105,
+			kId_ScrollDown = 106,
+			kId_ScrollMarker = 107,
+			kId_ScrollPageUp = 108,
+			kId_ScrollPageDown = 109,
 		};
 
 		struct Traits
 		{
 			UInt32 selected;
+			UInt32 selectable;
 			UInt32 dim;
-			UInt32 adjustable;
+			UInt32 arrows;
 			UInt32 checkable;
+			UInt32 checkColumn;
 			UInt32 check;
 			UInt32 indent;
 			UInt32 active;
+			// the menu's font and where it has its letters, then the same of Back and Defaults
+			struct Letters
+			{
+				UInt32 font;
+				UInt32 left;
+				UInt32 capsMiddle;
+			};
+			Letters letters[2];
+		};
+
+		struct RowTile
+		{
+			Tile* row;
+			Tile* text;
+			Tile* value;
 		};
 
 		// One of the two lists: a fixed number of row tiles that show the rows from the scroll offset on
 		struct ListView
 		{
 			Tile* pane = nullptr;
-			Tile* heading = nullptr;
 			Tile* rowParent = nullptr;
 			Tile* scroll = nullptr;
-			std::vector<Tile*> tiles;
+			Tile* marker = nullptr;
+			// where the scroll bar's marker moves: below its upper arrow, this high
+			float trackTop = 0.0f;
+			float trackHeight = 0.0f;
+			std::vector<RowTile> tiles;
 			std::vector<Row> rows;
 			int selected = 0;
 			int offset = 0;
-			float rowHeight = 1.0f;
 			// the way the selection last moved: a heading is passed over that way
 			int direction = 1;
+			// the selection moved: the list scrolls to it when it is shown next. The wheel scrolls away from it
+			bool reveal = true;
 
 			int Count() const { return static_cast<int>(rows.size()); }
+			int NumVisible() const { return static_cast<int>(tiles.size()); }
+			// rows that Page Up / Down and a click on the scroll bar's track move by: one row stays in view
+			int PageStep() const { return (std::max)(NumVisible() - 1, 1); }
 
 			bool IsSelectable(int row) const
 			{
@@ -88,23 +120,39 @@ namespace KnvseMenu
 				return row;
 			}
 
-			void Clamp()
+			void Reset()
+			{
+				selected = 0;
+				offset = 0;
+				direction = 1;
+				reveal = true;
+			}
+
+			// after the rows changed
+			void ClampSelection()
 			{
 				selected = Resolve(std::clamp(selected, 0, (std::max)(Count() - 1, 0)), direction);
-				const int visible = static_cast<int>(tiles.size());
+			}
+
+			void Scroll(int step)
+			{
+				offset = std::clamp(offset + step, 0, (std::max)(Count() - NumVisible(), 0));
+			}
+
+			void ScrollToSelection()
+			{
 				// the heading right above the selection stays in view
-				const int top = selected > 0 && rows.size() > static_cast<size_t>(selected) && rows[selected - 1].heading ? selected - 1 : selected;
+				const int top = selected > 0 && selected < Count() && rows[selected - 1].heading ? selected - 1 : selected;
 				if (top < offset)
 					offset = top;
-				else if (selected >= offset + visible)
-					offset = selected - visible + 1;
-				offset = std::clamp(offset, 0, (std::max)(Count() - visible, 0));
+				else if (selected >= offset + NumVisible())
+					offset = selected - NumVisible() + 1;
 			}
 
 			// the row a tile of this list shows, or -1
 			int RowOf(const Tile* tile) const
 			{
-				const auto iter = std::ranges::find(tiles, tile);
+				const auto iter = std::ranges::find(tiles, tile, &RowTile::row);
 				if (iter == tiles.end())
 					return -1;
 				const int row = offset + static_cast<int>(iter - tiles.begin());
@@ -127,16 +175,17 @@ namespace KnvseMenu
 				id = kMenuId;
 				pages[0] = MakeSettingsPage();
 				pages[1] = MakeAnimationsPage();
-				pages[2] = MakeSourcesPage();
-				pages[3] = MakePlayingPage();
-				pages[4] = MakeProblemsPage();
 			}
 
-			// The game destroys the menu after it fades out, however it was closed. Pages keep their changes.
+			// The game destroys the menu after it fades out, however it was closed. Pages keep their changes, and the
+			// start menu behind goes back to its Settings list.
 			void Destructor(bool free) override
 			{
 				if (s_open == this)
+				{
 					s_open = nullptr;
+					MenuEngine::ShowSettingsList();
+				}
 				for (auto& page : pages)
 					page->Close();
 				std::destroy_at(this);
@@ -154,45 +203,71 @@ namespace KnvseMenu
 			bool Init(Tile* tile)
 			{
 				traits = {
-					MenuEngine::TraitId("_selected"), MenuEngine::TraitId("_dim"), MenuEngine::TraitId("_adjustable"),
-					MenuEngine::TraitId("_checkable"), MenuEngine::TraitId("_check"), MenuEngine::TraitId("_indent"),
-					MenuEngine::TraitId("_active")
+					MenuEngine::TraitId("_selected"), MenuEngine::TraitId("_selectable"), MenuEngine::TraitId("_dim"),
+					MenuEngine::TraitId("_arrows"), MenuEngine::TraitId("_checkable"), MenuEngine::TraitId("_check_column"), MenuEngine::TraitId("_check"),
+					MenuEngine::TraitId("_indent"), MenuEngine::TraitId("_active"),
+					{ { MenuEngine::TraitId("_font"), MenuEngine::TraitId("_letters_left"), MenuEngine::TraitId("_caps_middle") },
+						{ MenuEngine::TraitId("_button_font"), MenuEngine::TraitId("_button_letters_left"), MenuEngine::TraitId("_button_caps_middle") } }
 				};
-				title = MenuEngine::FindTile(tile, R"(Frame\Title)");
-				filterText = MenuEngine::FindTile(tile, R"(Frame\Filter)");
-				description = MenuEngine::FindTile(tile, R"(Frame\Description)");
-				help = MenuEngine::FindTile(tile, R"(Frame\Help)");
+				// the XML places its texts by their letters, wherever their font has them
+				for (const auto& letters : traits.letters)
+				{
+					const auto placement = MenuEngine::GetLetterPlacement(static_cast<UInt32>(MenuEngine::GetFloat(tile, letters.font)));
+					MenuEngine::SetFloat(tile, letters.left, placement.left);
+					MenuEngine::SetFloat(tile, letters.capsMiddle, placement.capsMiddle);
+				}
+				// Back and Defaults go where the start menu has its own. Back first: without a Defaults there the XML
+				// has ours above Back
+				const UInt32 x = MenuEngine::TraitId("_x"), y = MenuEngine::TraitId("_y"), margin = MenuEngine::TraitId("_horbuf");
+				constexpr std::pair<const char*, MenuEngine::StartMenuButton> buttons[] = {
+					{ "Back", MenuEngine::StartMenuButton::Back }, { "Defaults", MenuEngine::StartMenuButton::Defaults }
+				};
+				for (const auto& [name, button] : buttons)
+				{
+					auto* ours = MenuEngine::FindTile(tile, name);
+					const auto place = MenuEngine::GetStartMenuButtonPlace(button);
+					if (!ours || !place)
+						continue;
+					// the text ends half the margin left of the button's right edge (knvse_button.xml)
+					MenuEngine::SetFloat(ours, x, place->right + MenuEngine::GetFloat(ours, margin) / 2.0f);
+					MenuEngine::SetFloat(ours, y, place->capsMiddle - MenuEngine::GetFloat(ours, Tile::kTileValue_height) / 2.0f);
+				}
+				heading = MenuEngine::FindTile(tile, R"(Frame\RightPane\Title)");
+				filterText = MenuEngine::FindTile(tile, R"(Frame\LeftPane\Filter)");
+				description = MenuEngine::FindTile(tile, "Description");
 				for (int i = 0; i < kNumPages; ++i)
-					tabs[i] = MenuEngine::FindTile(tile, FormatString(R"(Frame\Tab%d)", i).c_str());
-				for (int i = 0; i < kNumButtons; ++i)
-					buttons[i] = MenuEngine::FindTile(tile, FormatString(R"(Frame\Button%d)", i).c_str());
+					tabs[i] = MenuEngine::FindTile(tile, FormatString(R"(Frame\LeftPane\Tab%d)", i).c_str());
 				const char* paneNames[] = { R"(Frame\LeftPane)", R"(Frame\RightPane)" };
 				for (int side = 0; side < 2; ++side)
 				{
 					auto& list = lists[side];
 					list.pane = MenuEngine::FindTile(tile, paneNames[side]);
-					list.heading = MenuEngine::FindTile(list.pane, "Heading");
 					list.rowParent = MenuEngine::FindTile(list.pane, "Rows");
-					list.scroll = MenuEngine::FindTile(list.rowParent, "Scroll");
-					if (!list.heading || !list.rowParent || !list.scroll)
+					list.scroll = MenuEngine::FindTile(list.pane, "Scroll");
+					list.marker = MenuEngine::FindTile(list.scroll, "Marker");
+					auto* arrow = MenuEngine::FindTile(list.scroll, "Up");
+					if (!list.rowParent || !list.marker || !arrow)
 						return false;
+					list.trackTop = MenuEngine::GetFloat(arrow, Tile::kTileValue_height) + 2.0f;
+					list.trackHeight = MenuEngine::GetFloat(list.scroll, Tile::kTileValue_height) - 2.0f * list.trackTop;
 					const float height = MenuEngine::GetFloat(list.rowParent, Tile::kTileValue_height);
 					for (int i = 0; ; ++i)
 					{
 						auto* row = AddTileFromTemplate(list.rowParent, "Row");
-						if (!row)
+						auto* text = MenuEngine::FindTile(row, "Text");
+						auto* value = MenuEngine::FindTile(row, "Value");
+						if (!text || !value)
 							return false;
-						list.rowHeight = (std::max)(MenuEngine::GetFloat(row, Tile::kTileValue_height), 1.0f);
+						const float rowHeight = (std::max)(MenuEngine::GetFloat(row, Tile::kTileValue_height), 1.0f);
 						MenuEngine::SetFloat(row, Tile::kTileValue_id, side == 0 ? kId_LeftRow : kId_RightRow);
-						MenuEngine::SetFloat(row, Tile::kTileValue_y, static_cast<float>(i) * list.rowHeight);
-						list.tiles.push_back(row);
-						if (static_cast<float>(i + 2) * list.rowHeight > height)
+						MenuEngine::SetFloat(row, Tile::kTileValue_y, static_cast<float>(i) * rowHeight);
+						list.tiles.push_back({ row, text, value });
+						if (static_cast<float>(i + 2) * rowHeight > height)
 							break;
 					}
 				}
-				return title && filterText && description && help
-					&& std::ranges::all_of(tabs, [](Tile* tab) { return tab != nullptr; })
-					&& std::ranges::all_of(buttons, [](Tile* button) { return button != nullptr; });
+				return heading && filterText && description
+					&& std::ranges::all_of(tabs, [](Tile* tab) { return tab != nullptr; });
 			}
 
 			void ShowPage(int page)
@@ -201,92 +276,99 @@ namespace KnvseMenu
 				focus = Side::Left;
 				filter.clear();
 				for (auto& list : lists)
-				{
-					list.selected = 0;
-					list.offset = 0;
-					list.direction = 1;
-				}
-				Refresh();
+					list.Reset();
+				Rebuild();
 			}
 
 			// Builds the page's rows again and shows them
-			void Refresh()
+			void Rebuild()
 			{
 				auto& page = *pages[pageIndex];
-				for (auto& list : lists)
-					list.rows.clear();
-				page.Build({ lists[0].selected, filter }, lists[0].rows, lists[1].rows);
-				// the left selection was on a heading: the right list shows what it moved to
-				const int built = lists[0].selected;
-				lists[0].Clamp();
-				if (lists[0].selected != built)
+				const auto build = [&]
 				{
 					for (auto& list : lists)
 						list.rows.clear();
 					page.Build({ lists[0].selected, filter }, lists[0].rows, lists[1].rows);
-				}
-				MenuEngine::SetString(title, Tile::kTileValue_string, FormatString("kNVSE: %s", page.GetTitle()).c_str());
-				MenuEngine::SetString(filterText, Tile::kTileValue_string, filter.empty() ? "Type to filter" : FormatString("Filter: %s", filter.c_str()).c_str());
-				MenuEngine::SetFloat(filterText, traits.dim, filter.empty());
+				};
+				build();
+				// the left selection was on a heading or past the end: the right list shows what it moved to
+				const int built = lists[0].selected;
+				lists[0].ClampSelection();
+				if (lists[0].selected != built)
+					build();
+				lists[1].ClampSelection();
+				if (!lists[1].IsSelectable(lists[1].selected))
+					focus = Side::Left;
+				Show();
+			}
+
+			// Shows the rows and what is selected
+			void Show()
+			{
+				const auto& page = *pages[pageIndex];
 				for (int i = 0; i < kNumPages; ++i)
 				{
 					MenuEngine::SetString(tabs[i], Tile::kTileValue_string, pages[i]->GetTitle());
 					MenuEngine::SetFloat(tabs[i], traits.active, i == pageIndex);
 				}
-				for (int i = 0; i < kNumButtons; ++i)
-				{
-					const auto label = page.GetButton(i);
-					MenuEngine::SetString(buttons[i], Tile::kTileValue_string, label.c_str());
-					MenuEngine::SetFloat(buttons[i], Tile::kTileValue_visible, !label.empty());
-				}
-				for (int side = 0; side < 2; ++side)
-				{
-					auto& list = lists[side];
-					list.Clamp();
-					const auto heading = page.GetHeading(static_cast<Side>(side));
-					MenuEngine::SetString(list.heading, Tile::kTileValue_string, heading.c_str());
-					MenuEngine::SetFloat(list.pane, Tile::kTileValue_visible, !heading.empty());
-					ShowRows(list, focus == static_cast<Side>(side));
-				}
-				MenuEngine::SetString(help, Tile::kTileValue_string, page.GetHelp().c_str());
+				const auto title = page.GetHeading();
+				MenuEngine::SetString(heading, Tile::kTileValue_string, title.c_str());
+				MenuEngine::SetFloat(heading, Tile::kTileValue_visible, !title.empty());
+				MenuEngine::SetString(filterText, Tile::kTileValue_string, filter.empty() ? "Type to search" : FormatString("Search: %s", filter.c_str()).c_str());
+				MenuEngine::SetFloat(filterText, traits.dim, filter.empty());
+				ShowRows(lists[0]);
+				ShowRows(lists[1]);
 				ShowDescription(focus, Selected().selected);
 			}
 
-			void ShowRows(ListView& list, bool focused)
+			void ShowRows(ListView& list)
 			{
-				for (size_t i = 0; i < list.tiles.size(); ++i)
+				// the left list's selection is what the right list is about; the right list has one while the keys move it
+				const bool showSelection = &list == &lists[0] || focus == Side::Right;
+				if (list.reveal)
+					list.ScrollToSelection();
+				list.reveal = false;
+				list.Scroll(0);
+				// in a list with check boxes every row's text starts after them
+				const bool hasChecks = std::ranges::any_of(list.rows, [](const Row& row) { return row.check != Row::Check::None; });
+				for (int i = 0; i < list.NumVisible(); ++i)
 				{
-					auto* tile = list.tiles[i];
-					const int index = list.offset + static_cast<int>(i);
+					const auto& tile = list.tiles[i];
+					const int index = list.offset + i;
 					const bool shown = index < list.Count();
-					MenuEngine::SetFloat(tile, Tile::kTileValue_visible, shown);
+					MenuEngine::SetFloat(tile.row, Tile::kTileValue_visible, shown);
 					if (!shown)
 						continue;
 					const auto& row = list.rows[index];
-					MenuEngine::SetFloat(tile, traits.check, row.check == Row::Check::On ? 1.0f : row.check == Row::Check::Partly ? 2.0f : 0.0f);
-					MenuEngine::SetString(MenuEngine::FindTile(tile, "Text"), Tile::kTileValue_string, row.text.c_str());
-					MenuEngine::SetString(MenuEngine::FindTile(tile, "Value"), Tile::kTileValue_string, row.value.c_str());
-					MenuEngine::SetFloat(tile, traits.checkable, row.check != Row::Check::None);
-					MenuEngine::SetFloat(tile, traits.adjustable, row.adjustable);
-					MenuEngine::SetFloat(tile, traits.dim, row.dim);
-					MenuEngine::SetFloat(tile, traits.indent, static_cast<float>(row.indent));
-					MenuEngine::SetFloat(tile, traits.selected, index == list.selected ? (focused ? 2.0f : 1.0f) : 0.0f);
+					MenuEngine::SetString(tile.text, Tile::kTileValue_string, row.text.c_str());
+					MenuEngine::SetString(tile.value, Tile::kTileValue_string, row.value.c_str());
+					MenuEngine::SetFloat(tile.value, Tile::kTileValue_visible, !row.value.empty());
+					MenuEngine::SetFloat(tile.row, traits.check, row.check == Row::Check::On ? 1.0f : row.check == Row::Check::Partly ? 2.0f : 0.0f);
+					MenuEngine::SetFloat(tile.row, traits.checkable, row.check != Row::Check::None);
+					MenuEngine::SetFloat(tile.row, traits.checkColumn, hasChecks);
+					MenuEngine::SetFloat(tile.row, traits.arrows, static_cast<float>(row.arrows));
+					MenuEngine::SetFloat(tile.row, traits.dim, row.dim);
+					MenuEngine::SetFloat(tile.row, traits.indent, static_cast<float>(row.indent));
+					MenuEngine::SetFloat(tile.row, traits.selectable, !row.heading);
+					MenuEngine::SetFloat(tile.row, traits.selected, showSelection && index == list.selected && !row.heading);
 				}
-				// the scroll bar: where the rows shown are among all
-				const int visible = static_cast<int>(list.tiles.size());
-				const float height = MenuEngine::GetFloat(list.rowParent, Tile::kTileValue_height);
-				MenuEngine::SetFloat(list.scroll, Tile::kTileValue_visible, list.Count() > visible);
-				if (list.Count() > visible)
+				// the scroll bar's marker: where the rows shown are among all, unless the mouse holds it
+				const int hidden = list.Count() - list.NumVisible();
+				MenuEngine::SetFloat(list.scroll, Tile::kTileValue_visible, hidden > 0);
+				if (hidden > 0)
 				{
-					MenuEngine::SetFloat(list.scroll, Tile::kTileValue_y, height * static_cast<float>(list.offset) / static_cast<float>(list.Count()));
-					MenuEngine::SetFloat(list.scroll, Tile::kTileValue_height, (std::max)(height * static_cast<float>(visible) / static_cast<float>(list.Count()), 8.0f));
+					const float length = (std::max)(list.trackHeight * static_cast<float>(list.NumVisible()) / static_cast<float>(list.Count()), 16.0f);
+					MenuEngine::SetFloat(list.marker, Tile::kTileValue_height, length);
+					if (&list != dragged)
+						MenuEngine::SetFloat(list.marker, Tile::kTileValue_y,
+							list.trackTop + (list.trackHeight - length) * static_cast<float>(list.offset) / static_cast<float>(hidden));
 				}
 			}
 
 			void ShowDescription(Side side, int row)
 			{
 				const auto& list = lists[static_cast<int>(side)];
-				const auto text = row >= 0 && row < list.Count() ? pages[pageIndex]->Describe(side, row) : std::string();
+				const auto text = list.IsSelectable(row) ? pages[pageIndex]->Describe(side, row) : std::string();
 				MenuEngine::SetString(description, Tile::kTileValue_string, text.c_str());
 			}
 
@@ -299,23 +381,41 @@ namespace KnvseMenu
 			{
 				auto& list = lists[static_cast<int>(side)];
 				row = list.Resolve(row, direction);
-				const bool leftChanged = side == Side::Left && row != lists[0].selected;
+				const bool leftChanged = side == Side::Left && row != list.selected;
 				focus = side;
 				list.selected = row;
 				list.direction = direction;
+				list.reveal = true;
 				if (leftChanged)
 				{
-					lists[1].selected = 0;
-					lists[1].offset = 0;
-					lists[1].direction = 1;
+					lists[1].Reset();
+					Rebuild();
 				}
-				Refresh();
+				else
+					Show();
 			}
 
-			void Act(bool changed)
+			void Activate(Side side, int row)
 			{
-				if (changed)
-					Refresh();
+				if (pages[pageIndex]->Activate(side, row))
+					Rebuild();
+			}
+
+			void Adjust(Side side, int row, int direction)
+			{
+				auto& list = lists[static_cast<int>(side)];
+				int selected = row;
+				if (!pages[pageIndex]->Adjust(side, row, direction, selected))
+					return;
+				list.selected = selected;
+				list.reveal = true;
+				Rebuild();
+			}
+
+			void Reset(Side side, int row)
+			{
+				if (pages[pageIndex]->Reset(side, row))
+					Rebuild();
 			}
 
 			// the list and row of a row tile or of one of its children
@@ -332,13 +432,79 @@ namespace KnvseMenu
 				return { Side::Left, -1 };
 			}
 
+			// the list a tile is in, or null
+			ListView* ListOf(Tile* tile)
+			{
+				for (; tile; tile = tile->parent)
+				{
+					for (auto& list : lists)
+					{
+						if (tile == list.pane)
+							return &list;
+					}
+				}
+				return nullptr;
+			}
+
+			void Scroll(Tile* tile, int step)
+			{
+				auto* list = ListOf(tile);
+				if (!list)
+					return;
+				list->Scroll(step);
+				ShowRows(*list);
+			}
+
+			// The marker of the list's scroll bar follows the mouse that holds it, and the list the marker
+			void DragMarker()
+			{
+				auto& list = *dragged;
+				// the game ends a drag by forgetting where it began
+				if (MenuEngine::GetFloat(list.marker, Tile::kTileValue_dragstarty) < 0.0f)
+				{
+					dragged = nullptr;
+					ShowRows(list);
+					return;
+				}
+				const int hidden = list.Count() - list.NumVisible();
+				const float room = list.trackHeight - MenuEngine::GetFloat(list.marker, Tile::kTileValue_height);
+				if (hidden <= 0 || room <= 0.0f)
+					return;
+				const float y = std::clamp(MenuEngine::GetFloat(list.marker, Tile::kTileValue_dragy)
+					- MenuEngine::GetFloat(list.marker, Tile::kTileValue_dragoffsety) - list.trackTop, 0.0f, room);
+				MenuEngine::SetFloat(list.marker, Tile::kTileValue_y, list.trackTop + y);
+				const int offset = static_cast<int>(std::lround(y / room * static_cast<float>(hidden)));
+				if (offset == list.offset)
+					return;
+				list.offset = offset;
+				ShowRows(list);
+			}
+
+			// The game begins to drag a tile that is <draggable> right after this
+			void HandleLeftClickPress(UInt32 tileId, Tile* tile) override
+			{
+				if (tileId == kId_ScrollMarker)
+					dragged = ListOf(tile);
+			}
+
 			void HandleClick(SInt32 tileId, Tile* tile) override
 			{
-				auto& page = *pages[pageIndex];
 				switch (tileId)
 				{
-				case kId_Close:
+				case kId_Back:
 					Close();
+					return;
+				case kId_Defaults:
+					Reset(Side::Left, lists[0].selected);
+					return;
+				case kId_ScrollUp:
+				case kId_ScrollDown:
+					Scroll(tile, tileId == kId_ScrollUp ? -kScrollStep : kScrollStep);
+					return;
+				case kId_ScrollPageUp:
+				case kId_ScrollPageDown:
+					if (const auto* list = ListOf(tile))
+						Scroll(tile, tileId == kId_ScrollPageUp ? -list->PageStep() : list->PageStep());
 					return;
 				case kId_LeftRow:
 				case kId_RightRow:
@@ -351,9 +517,9 @@ namespace KnvseMenu
 						return;
 					Select(side, row);
 					if (tileId == kId_Check)
-						Act(page.Activate(side, row));
+						Activate(side, row);
 					else if (tileId == kId_Less || tileId == kId_More)
-						Act(page.Adjust(side, row, tileId == kId_More ? 1 : -1));
+						Adjust(side, row, tileId == kId_More ? 1 : -1);
 					return;
 				}
 				default:
@@ -361,19 +527,6 @@ namespace KnvseMenu
 				}
 				if (tileId >= kId_Tab && tileId < kId_Tab + kNumPages)
 					ShowPage(tileId - kId_Tab);
-				else if (tileId >= kId_Button && tileId < kId_Button + kNumButtons)
-					PressButton(tileId - kId_Button);
-			}
-
-			void PressButton(int button)
-			{
-				auto& list = Selected();
-				int selected = list.selected;
-				if (pages[pageIndex]->Press(button, focus, list.selected, selected))
-				{
-					list.selected = selected;
-					Refresh();
-				}
 			}
 
 			void HandleMouseover(UInt32 tileId, Tile* tile) override
@@ -393,28 +546,13 @@ namespace KnvseMenu
 
 			void HandleMousewheel(UInt32 tileId, Tile* tile) override
 			{
-				auto [side, row] = Locate(tile);
-				if (row < 0)
-				{
-					if (tileId == kId_LeftPane)
-						side = Side::Left;
-					else if (tileId == kId_RightPane)
-						side = Side::Right;
-					else
-						return;
-				}
-				auto& list = lists[static_cast<int>(side)];
-				const int step = MenuEngine::GetMouseWheel() > 0 ? -3 : 3;
-				list.offset = std::clamp(list.offset + step, 0, (std::max)(list.Count() - static_cast<int>(list.tiles.size()), 0));
-				// the selection stays where it is: Clamp would scroll back to it
-				ShowRows(list, focus == side);
+				Scroll(tile, MenuEngine::GetMouseWheel() > 0 ? -kScrollStep : kScrollStep);
 			}
 
 			bool HandleSpecialKeyInput(int key, float keyState) override
 			{
-				auto& page = *pages[pageIndex];
 				auto& list = Selected();
-				const int pageStep = (std::max)(static_cast<int>(list.tiles.size()) - 1, 1);
+				const int pageStep = list.PageStep();
 				switch (key)
 				{
 				case MenuEngine::kKey_Up:
@@ -431,19 +569,20 @@ namespace KnvseMenu
 				case MenuEngine::kKey_Right:
 				{
 					const int direction = key == MenuEngine::kKey_Right ? 1 : -1;
-					if (list.selected < list.Count() && list.rows[list.selected].adjustable)
-						Act(page.Adjust(focus, list.selected, direction));
-					else if (lists[1].Count() || direction < 0)
-					{
-						focus = direction > 0 ? Side::Right : Side::Left;
-						Refresh();
-					}
+					const auto other = direction > 0 ? Side::Right : Side::Left;
+					if (list.IsSelectable(list.selected) && list.rows[list.selected].arrows == Row::Arrows::Value)
+						Adjust(focus, list.selected, direction);
+					else if (focus != other && lists[static_cast<int>(other)].Count())
+						Select(other, lists[static_cast<int>(other)].selected);
 					return true;
 				}
 				case MenuEngine::kKey_Enter:
 				case MenuEngine::kKey_Space:
-					if (list.selected < list.Count())
-						Act(page.Activate(focus, list.selected));
+					if (list.IsSelectable(list.selected))
+					{
+						list.reveal = true;
+						Activate(focus, list.selected);
+					}
 					return true;
 				case MenuEngine::kKey_Tab:
 				case MenuEngine::kKey_ShiftRight:
@@ -465,19 +604,12 @@ namespace KnvseMenu
 					if (!filter.empty())
 					{
 						filter.pop_back();
-						RefreshFiltered();
+						ShowFiltered();
 					}
 					return true;
 				case MenuEngine::kInput_Delete:
-				{
-					auto& list = Selected();
-					if (list.selected < list.Count())
-						Act(pages[pageIndex]->Reset(focus, list.selected));
-					return true;
-				}
-				case 0x80000005: // Home
-				case 0x80000006: // End
-					PressButton(input == 0x80000005 ? 0 : 1);
+					if (const auto& list = Selected(); list.IsSelectable(list.selected))
+						Reset(focus, list.selected);
 					return true;
 				default:
 					break;
@@ -485,7 +617,7 @@ namespace KnvseMenu
 				if (input >= 0x20 && input < 0x7F && filter.size() < 40)
 				{
 					filter.push_back(static_cast<char>(input));
-					RefreshFiltered();
+					ShowFiltered();
 					return true;
 				}
 				return false;
@@ -495,31 +627,31 @@ namespace KnvseMenu
 			{
 				if (MenuEngine::IsEscapePressed())
 					Close();
+				else if (dragged)
+					DragMarker();
 			}
 
 		private:
-			void RefreshFiltered()
+			void ShowFiltered()
 			{
+				focus = Side::Left;
 				for (auto& list : lists)
-				{
-					list.selected = 0;
-					list.offset = 0;
-				}
-				Refresh();
+					list.Reset();
+				Rebuild();
 			}
 
 			std::array<std::unique_ptr<Page>, kNumPages> pages;
 			std::array<ListView, 2> lists;
 			int pageIndex = 0;
 			Side focus = Side::Left;
+			// the list whose scroll bar's marker the mouse holds
+			ListView* dragged = nullptr;
 			std::string filter;
 			Traits traits{};
-			Tile* title = nullptr;
+			Tile* heading = nullptr;
 			Tile* filterText = nullptr;
 			Tile* description = nullptr;
-			Tile* help = nullptr;
 			std::array<Tile*, kNumPages> tabs{};
-			std::array<Tile*, kNumButtons> buttons{};
 		};
 
 		Menu* Menu::s_open = nullptr;
@@ -531,21 +663,21 @@ namespace KnvseMenu
 			ShowMessageBox(message.c_str(), 0, 0, nullptr, 0, 0x17, 0.0f, 0.0f, "OK", nullptr);
 		}
 
-		void Open()
+		// Whether the menu is open now
+		bool Open()
 		{
 			// With UI Organizer a missing file crashes Tile::ReadFile: its parse hook (0xA01B87) returns no data, which
 			// ReadFile dereferences. Users who copy only the DLL have no XML.
 			if (!FileFinder::Exists(kXmlPath, ARCHIVE_TYPE_MISC))
 			{
 				ReportError(FormatString("kNVSE: %s is missing. Install the whole kNVSE archive (its menus folder), not only the DLL.", kXmlPath));
-				return;
+				return false;
 			}
-			static bool s_registered = false;
-			if (!s_registered)
-			{
-				s_registered = true;
-				MenuEngine::RegisterEntity("&kNVSEMenu;", kMenuId);
-			}
+			// What the XML's entities stand for: the menu's class, and the color of the start menu, which the tiles take
+			// as they are made
+			MenuEngine::RegisterEntity("&kNVSEMenu;", kMenuId);
+			MenuEngine::RegisterEntity("&kNVSEMenuColor;", MenuEngine::GetStartMenuColor());
+			MenuEngine::RegisterEntity("&kNVSEMenuButtonFont;", MenuEngine::GetStartMenuButtonFont());
 			if (auto* existing = MenuEngine::GetMenuTile(kMenuId))
 				existing->Destroy(true);
 			const float depth = MenuEngine::GetMaxDepth();
@@ -554,7 +686,7 @@ namespace KnvseMenu
 			if (!menu || menu->GetID() != kMenuId)
 			{
 				ReportError(FormatString("kNVSE: the menu could not be loaded from %s", kXmlPath));
-				return;
+				return false;
 			}
 			auto* knvseMenu = static_cast<Menu*>(menu);
 			knvseMenu->SetMenuTile(tile);
@@ -562,19 +694,23 @@ namespace KnvseMenu
 			{
 				ReportError(FormatString("kNVSE: %s lacks tiles the menu needs. Install the menus folder of the same kNVSE version.", kXmlPath));
 				knvseMenu->Close();
-				return;
+				return false;
 			}
 			MenuEngine::SetFloat(tile, Tile::kTileValue_depth, depth);
 			Menu::s_open = knvseMenu;
 			knvseMenu->ShowPage(0);
 			knvseMenu->PrepForVisibility(false);
+			return true;
 		}
 
+		// The start menu waits behind as for its own settings, but without its Settings list, which this menu is over,
+		// and its Back: this menu's is in its place, and an interface mod may draw the start menu's elsewhere
 		void OnSettingsOption()
 		{
-			Open();
-			// the start menu stays on its Settings list behind it
-			MenuEngine::ShowSettingsList();
+			if (Open())
+				MenuEngine::HideSettingsList();
+			else
+				MenuEngine::ShowSettingsList();
 		}
 
 		bool IsOpenHook()

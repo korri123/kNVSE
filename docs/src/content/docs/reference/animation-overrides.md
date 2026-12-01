@@ -211,7 +211,7 @@ For more than one line, write the whole body, use `SetFunctionValue` yourself an
 ```
 
 Conditions are checked each time the group is about to play. A condition that fails to compile disables its set (it
-never plays) and is reported in the log and the in-game menu.
+never plays) and is reported in the log.
 
 ### pollCondition
 
@@ -240,32 +240,32 @@ the condition; with `enable` 0 the set holding the file is turned off.
 
 ## Reloading
 
-The console command [`kNVSEReset`](/kNVSE/reference/commands/#knvsereset) (or "Reload files" in the kNVSE menu) clears
-all registered sets and reads `AnimGroupOverride` again, so edited files and JSON take effect without restarting the
-game. Sets registered by scripts and plugins are registered again after the files, in the order they had.
+The console command [`kNVSEReset`](/kNVSE/reference/commands/#knvsereset) clears all registered sets and reads
+`AnimGroupOverride` again, so edited files and JSON take effect without restarting the game. Sets registered by scripts
+and plugins are registered again after the files, in the order they had.
 
 ## In-game menu
 
-Settings > kNVSE in the main or pause menu has two pages for overrides:
+*Settings > kNVSE* in the main or pause menu has an **Animations** page: on the left the forms that have overrides, by
+category, with the number of sources where there is more than one; on the right the selected form's sources in the
+order they are tried, each with its animations and, where an animation has variants, its files.
 
-- **Animations**: the forms that have overrides, by category. For the selected form it lists its sources in the order
-  they are tried, each with its status (active, overridden, partly overridden, disabled) and its files. A source can be
-  turned off or moved up and down for that form only, and single files can be turned off (for every form that uses
-  them).
-- **Sources**: every folder, JSON folder and script that registers animations, in the default order. A source can be
-  turned off everywhere or moved; the right side lists the forms it animates.
+- A source's check box turns it off for that form only; its arrows move it up and down for that form.
+- An animation's or file's check box turns its files off, for every form that uses them.
+- What is greyed doesn't play: it is turned off, or a source above it has the same animation.
+- **Defaults** puts the selected form back: the default order, every source and file on.
 
 A source is a JSON entry's folder, a plugin folder (`MyMod.esp`) or form ID folder (`MyMod.esp\0012AB`), a script's
 plugin, or another plugin. Because plugin folders are named by the folder under `AnimGroupOverride`, all mods that
 install files to the same plugin folder (for example `FalloutNV.esm`) count as one source.
 
-The choices are saved to `Data\NVSE\Plugins\kNVSE_overrides.json`:
+The choices are saved to `Data\NVSE\Plugins\kNVSE_overrides.json`, which can also be edited by hand:
 
 | Key | Content |
 |---|---|
-| `disabled` | Sources turned off everywhere. |
+| `disabled` | Sources turned off for every form. Not set by the menu; turning such a source on in the menu removes it from here. |
 | `disabledFiles` | Files turned off, by path. |
-| `order` | The default order of sources. |
+| `order` | The default order of sources, the one tried first listed first. Not set by the menu. |
 | `forms` | Per form: `{ "order": [...], "disabled": [...] }`. Forms are keyed `<plugin>:<form ID without load order index>` (`falloutnv.esm:0e9c3b`), by plugin name for plugin-wide sets, or `everyone`. |
 
 Keys are stable across load order changes. Sources that aren't in a saved order (newly installed ones) are tried before

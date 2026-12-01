@@ -72,7 +72,6 @@
     <ClCompile Include="knvse_menu.cpp" />
     <ClCompile Include="menu_settings_page.cpp" />
     <ClCompile Include="menu_animations_page.cpp" />
-    <ClCompile Include="menu_status_pages.cpp" />
     <ClCompile Include="commands_animation.cpp" />
     <ClCompile Include="file_animations.cpp" />
     <ClCompile Include="fire_direction.cpp" />

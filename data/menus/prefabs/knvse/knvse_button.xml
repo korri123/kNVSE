@@ -1,31 +1,51 @@
-<!-- A button of kNVSE's menu (knvse_menu.xml): its string in the game's box, brighter under the cursor. Hidden without
-a string -->
+<!-- A text button of kNVSE's menu (knvse_menu.xml), looking as the start menu's (the game's text_box.xml): text
+dimmed unless it is under the cursor (or _active), then in the game's box, filled. Not the game's prefab: that places
+its text by an offset per font, right for the game's fonts only, and every interface mod has its own. Here the
+letters are where the box wants them in any font: the menu's (_font, _letters_left, _caps_middle), or another's whose
+three are set after the include.
+_x is its left edge, with _right its right one; as wide as its text unless the width is set after the include -->
 <locus> &true; </locus>
 <target> &true; </target>
-<clicksound> UIMenuOK </clicksound>
-<height> 34 </height>
+<mouseoversound> UIMenuFocus </mouseoversound>
+<_x> 0 </_x>
+<_y> 0 </_y>
+<_right> 0 </_right>
+<_active> 0 </_active>
+<_horbuf> 24 </_horbuf>
+<_font> <copy src="kNVSEMenu" trait="_font"/> </_font>
+<_letters_left> <copy src="kNVSEMenu" trait="_letters_left"/> </_letters_left>
+<_caps_middle> <copy src="kNVSEMenu" trait="_caps_middle"/> </_caps_middle>
+<_text_alpha>
+	<copy src="me()" trait="_active"/> <add src="me()" trait="mouseover"/> <gt> 0 </gt>
+	<mul> 127 </mul> <add> 128 </add>
+</_text_alpha>
+<x> <copy src="me()" trait="_x"/> <sub> <copy src="me()" trait="width"/> <onlyif src="me()" trait="_right"/> </sub> </x>
+<y> <copy src="me()" trait="_y"/> </y>
+<width> <copy src="child(Text)" trait="width"/> <add src="me()" trait="_horbuf"/> </width>
+<height> 46 </height>
 
-<image name="Fill">
-	<filename> solid.dds </filename>
-	<texatlas> Interface\InterfaceShared.tai </texatlas>
-	<systemcolor> &hudmain; </systemcolor>
-	<width> <copy src="parent()" trait="width"/> </width>
-	<height> <copy src="parent()" trait="height"/> </height>
-	<alpha> <copy src="parent()" trait="mouseover"/> <mul> 30 </mul> </alpha>
-</image>
-
-<rect name="Box">
+<hotrect name="Box">
 	<include src="box.xml"/>
-	<systemcolor> &hudmain; </systemcolor>
-	<_line_alpha> <copy> 110 </copy> <add> <copy src="parent()" trait="mouseover"/> <mul> 145 </mul> </add> </_line_alpha>
-</rect>
+	<target> &false; </target>
+	<visible> <copy src="parent()" trait="mouseover"/> </visible>
+	<_fill_alpha> 40 </_fill_alpha>
+</hotrect>
 
-<text name="Label">
-	<systemcolor> &hudmain; </systemcolor>
-	<font> 3 </font>
+<text name="Text">
+	<font> <copy src="parent()" trait="_font"/> </font>
 	<string> <copy src="parent()" trait="string"/> </string>
-	<justify> &center; </justify>
-	<x> <copy src="parent()" trait="width"/> <div> 2 </div> </x>
-	<!-- centered on the capitals, as the rows' text (knvse_menu.xml) -->
-	<y> <copy src="parent()" trait="height"/> <sub src="me()" trait="height"/> <div> 2 </div> <add> 7.5 </add> </y>
+	<depth> 1 </depth>
+	<!-- from the left edge, or up to the right one -->
+	<x>
+		<copy src="parent()" trait="_horbuf"/> <div> 2 </div> <onlyifnot src="parent()" trait="_right"/>
+		<add>
+			<copy src="parent()" trait="width"/> <sub src="me()" trait="width"/>
+			<sub> <copy src="parent()" trait="_horbuf"/> <div> 2 </div> </sub>
+			<onlyif src="parent()" trait="_right"/>
+		</add>
+		<sub src="parent()" trait="_letters_left"/>
+	</x>
+	<y> <copy src="parent()" trait="height"/> <div> 2 </div> <sub src="parent()" trait="_caps_middle"/> </y>
+	<alpha> <copy src="parent()" trait="_text_alpha"/> </alpha>
+	<brightness> <copy src="parent()" trait="_text_alpha"/> </brightness>
 </text>

@@ -217,18 +217,14 @@ namespace
 			const auto id = HexStringToInt(folderName);
 			if (id == -1)
 			{
-				const auto problem = "Failed to convert " + folderName + " to a form ID";
-				ERROR_LOG(problem);
-				Overrides::ReportProblem(Overrides::Problem::Kind::Files, problem);
+				ERROR_LOG("Failed to convert " + folderName + " to a form ID");
 				continue;
 			}
 			const auto formId = (id & 0x00FFFFFF) + (mod->modIndex << 24);
 			const auto* form = LookupFormByID(formId);
 			if (!form)
 			{
-				const auto problem = FormatString("%s\\%s: form %X not found", modFolder.c_str(), folderName.c_str(), formId);
-				ERROR_LOG(problem);
-				Overrides::ReportProblem(Overrides::Problem::Kind::Files, problem);
+				ERROR_LOG(FormatString("%s\\%s: form %X not found", modFolder.c_str(), folderName.c_str(), formId));
 				continue;
 			}
 			const auto* formOrigin = Overrides::GetOrigin(OverrideOrigin::Kind::ModFolder, modFolder + '\\' + folderName);
@@ -350,14 +346,12 @@ namespace
 			else
 			{
 				ERROR_LOG(pathString + " does not start as a JSON array");
-				Overrides::ReportProblem(Overrides::Problem::Kind::Files, pathString + ": not a JSON array");
 			}
 		}
 		catch (const nlohmann::json::exception& e)
 		{
 			ERROR_LOG("The JSON is incorrectly formatted! It will not be applied. Path: " + pathString);
 			ERROR_LOG(FormatString("JSON error: %s\n", e.what()));
-			Overrides::ReportProblem(Overrides::Problem::Kind::Files, FormatString("%s: %s", pathString.c_str(), e.what()));
 		}
 	}
 
@@ -473,9 +467,7 @@ void LoadFileAnimPaths()
 		}
 		catch (const std::exception& e)
 		{
-			const auto problem = FormatString("AnimGroupOverride Error: %s: %s", what.c_str(), e.what());
-			ERROR_LOG(problem);
-			Overrides::ReportProblem(Overrides::Problem::Kind::Files, FormatString("%s: %s", what.c_str(), e.what()));
+			ERROR_LOG(FormatString("AnimGroupOverride Error: %s: %s", what.c_str(), e.what()));
 		}
 	};
 	for (const auto& entry : GetSortedEntries(dir))

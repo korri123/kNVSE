@@ -136,14 +136,6 @@ namespace Overrides
 		ConditionFalse,
 		NoFiles, // contains only an additive animation
 	};
-	struct Candidate
-	{
-		SavedAnims* set;
-		Verdict verdict;
-	};
-	// Lists every set that may apply to the actor's group, in the order Find tries them, with Find's verdict on each.
-	// The first set that plays is the one Find returns. Runs the conditions. Main thread.
-	std::vector<Candidate> Explain(UInt16 groupId, AnimData* animData, TransitionKind transition = TransitionKind{});
 
 	struct LoadedAnim
 	{

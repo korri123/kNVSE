@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "GameTiles.h"
 
 // The game's XML menu system, as far as kNVSE's menu (knvse_menu.h) needs it: tiles, a Menu to derive from, the hooks
@@ -30,8 +32,41 @@ namespace MenuEngine
 	void RegisterEntity(const char* name, UInt32 value);
 	// The depth a menu needs to be drawn above every open one
 	float GetMaxDepth();
-	// Shows the Settings list of the start / pause menu
+	// Shows the Settings list of the start / pause menu, ready for a click, and its Back button
 	void ShowSettingsList();
+	// Fades out the start menu's Settings list and its Back button
+	void HideSettingsList();
+	// The <systemcolor> the start menu's buttons are drawn in: the game has its own for it, interface mods use the
+	// HUD's
+	UInt32 GetStartMenuColor();
+	// The buttons of the start menu that kNVSE's menu has its own of: their indices among StartMenu's tiles
+	enum class StartMenuButton
+	{
+		Defaults = 4,
+		Back = 5,
+	};
+	// The font (1-8) of the start menu's Back button: the game's XML has 7 for it, an interface mod's may have another
+	UInt32 GetStartMenuButtonFont();
+	// Where on the screen the start menu has the text of a button, shown or not: an interface mod may have its
+	// buttons elsewhere than the game. Nothing if its start menu lacks the button
+	struct TextPlace
+	{
+		// where the last letter ends
+		float right;
+		// the middle of the capitals
+		float capsMiddle;
+	};
+	std::optional<TextPlace> GetStartMenuButtonPlace(StartMenuButton button);
+	// Where a font (1-8) draws a text's letters, which a text tile's x, y and size don't say (the game's XML adds
+	// offsets per font, right for the game's own font files only): the font file's letters do
+	struct LetterPlacement
+	{
+		// the letters begin this far right of the tile's x, and end as far right of its right edge
+		float left = 0.0f;
+		// the middle of the capitals is this far below the tile's y
+		float capsMiddle = 0.0f;
+	};
+	LetterPlacement GetLetterPlacement(UInt32 font);
 
 	// The game's Menu (0x28 bytes): a class deriving from it is one the game can create, update and destroy. Its
 	// virtual functions are the game's vtable, in order; Destructor is the game's (called with true when the menu

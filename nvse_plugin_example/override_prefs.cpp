@@ -194,18 +194,6 @@ namespace OverridePrefs
 		Set(s_prefs.disabledFiles, path, disabled);
 	}
 
-	void SetOrder(std::vector<std::string> order)
-	{
-		for (auto& name : order)
-			name = ToLower(name);
-		std::scoped_lock lock(s_mutex);
-		if (order != s_prefs.order)
-		{
-			s_prefs.order = std::move(order);
-			s_changed = true;
-		}
-	}
-
 	void SetFormOrder(std::string_view formKey, std::vector<std::string> order)
 	{
 		for (auto& name : order)

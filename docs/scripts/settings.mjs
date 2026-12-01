@@ -108,10 +108,17 @@ function interpret(tokens, constants) {
 function parseSettings(text) {
 	const tokens = tokenize(text);
 	const constants = {};
-	for (let i = 0; i + 4 < tokens.length; i++) {
+	for (let i = 0; i + 9 < tokens.length; i++) {
 		const [a, b, name, eq, value] = tokens.slice(i, i + 5);
 		if (a.value === 'constexpr' && b.value === 'auto' && eq.value === '=' && value.type === 'string')
 			constants[name.value] = value.value;
+		// constexpr const char* name[] = { "a", "b" }: a setting's valueNames
+		const start = tokens.slice(i, i + 9).map((t) => t.value);
+		if (start.slice(0, 4).join(' ') === 'constexpr const char *' && start.slice(5).join(' ') === '[ ] = {') {
+			const end = tokens.findIndex((t, n) => n > i + 8 && t.value === '}');
+			const items = tokens.slice(i + 9, end).filter((t) => t.value !== ',');
+			if (items.every((t) => t.type === 'string')) constants[start[4]] = items.map((t) => t.value);
+		}
 	}
 
 	let i = tokens.findIndex((t, n) => t.value === 's_settings' && tokens[n + 1]?.value === '[');
@@ -165,6 +172,7 @@ function parseSettings(text) {
 			fail(`${s.key}: default of the wrong type`);
 		for (const required of s.requirements ?? [])
 			if (!keys.has(required)) fail(`${s.key} requires ${required}, which is not a setting`);
+		if (s.valueNames !== undefined && !Array.isArray(s.valueNames)) fail(`${s.key}: valueNames ${s.valueNames} is not a list of strings`);
 	}
 	if (settings.length < 10) fail(`only ${settings.length} settings found`);
 	return settings;
@@ -235,7 +243,9 @@ function render(settings) {
 				['Short name', `\`${shortName(s.key)}\``],
 				['Default', formatDefault(s)],
 			];
-			if (s.min !== undefined && s.max !== undefined && s.min < s.max)
+			if (s.valueNames)
+				facts.push(['Values', s.valueNames.map((name, n) => `\`${(s.min ?? 0) + n}\` ${md(name)}`).join(', ')]);
+			else if (s.min !== undefined && s.max !== undefined && s.min < s.max)
 				facts.push(['Range', `\`${s.min}\` to \`${s.max}\`${s.step ? `, in steps of \`${s.step}\`` : ''}`]);
 			if (s.requirements?.length)
 				facts.push(['Requires', s.requirements.map((r) => `[${r}](#${r.toLowerCase()})`).join(', ')]);

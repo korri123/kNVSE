@@ -6,11 +6,13 @@
 #include <unordered_set>
 #include <vector>
 
-// The user's choices about AnimGroupOverride animations, made in the kNVSE menu and stored in
-// Data\NVSE\Plugins\kNVSE_overrides.json:
-//  - origins (OverrideOrigin: a folder, a script's mod) and files that are disabled, and the default order of origins
+// The user's choices about AnimGroupOverride animations, stored in Data\NVSE\Plugins\kNVSE_overrides.json:
+//  - origins (OverrideOrigin: a folder, a script's mod) that are disabled and the default order of origins: set in
+//    the file only
+//  - files that are disabled
 //  - per form (what a set is registered for: a weapon, an actor, a race, a mod's actors or everyone, identified by
 //    Overrides::FormKey): the order of the origins that animate it and the origins disabled for it
+// The kNVSE menu sets the files and the forms' choices.
 // Kept separate from what scripts enable and disable (SavedAnims::disabled), which a mod's script may change every
 // frame. The registry applies these choices (Overrides::ApplyPrefs, and to every set it creates).
 // Callable from any thread. Uses its own lock, which is never held while calling out.
@@ -60,9 +62,7 @@ namespace OverridePrefs
 
 	void SetOriginDisabled(std::string_view name, bool disabled);
 	void SetFileDisabled(std::string_view path, bool disabled);
-	// Sets the origins' order, the one tried first listed first. Empty means the order they were registered in.
-	void SetOrder(std::vector<std::string> order);
-	// Same for one form. Empty means the default order.
+	// Sets the order of the origins that animate a form, the one tried first listed first. Empty means the default order.
 	void SetFormOrder(std::string_view formKey, std::vector<std::string> order);
 	void SetFormOriginDisabled(std::string_view formKey, std::string_view name, bool disabled);
 	// Drops the form's choices: default order, every origin enabled for it.

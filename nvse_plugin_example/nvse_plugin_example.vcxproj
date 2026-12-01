@@ -451,7 +451,6 @@ xcopy /Y /S /I /Q "$(SolutionDir)..\data" "$(FalloutNVPath)\Data"</Command>
     <ClCompile Include="knvse_menu.cpp" />
     <ClCompile Include="menu_settings_page.cpp" />
     <ClCompile Include="menu_animations_page.cpp" />
-    <ClCompile Include="menu_status_pages.cpp" />
     <ClCompile Include="jip_fixes.cpp" />
     <ClCompile Include="knvse_events.cpp" />
     <ClCompile Include="LambdaVariableContext.cpp" />

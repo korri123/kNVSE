@@ -5,6 +5,11 @@ One section per release, newest first. `scripts\release-notes.ps1` takes a versi
 dropped), so write each entry as one bullet that reads well without formatting. A bullet may continue on lines
 indented by two spaces.
 
+## 43
+
+- Redesigned the in-game menu (Settings > kNVSE)
+- Fixed settings that need a restart (e.g. Blend Smoothing) not being saved when changed in the menu
+
 ## 42
 
 - Fixed first person reloads with their own timing (e.g. New Vegas Animation Overhaul's Caravan Shotgun) ending early

@@ -209,24 +209,6 @@ namespace Overrides
 	// Calls the visitor for every set under the registry's shared lock. The visitor must not change the registry.
 	void ForEachSet(const std::function<void(const SetView&)>& visitor);
 
-	// Problems found in the override files, reported once each for the kNVSE menu. Not logged here; callers log what
-	// they report.
-	struct Problem
-	{
-		enum class Kind : UInt8
-		{
-			Files, // JSON files, folders and forms they name
-			Condition, // conditions that do not compile
-			Load, // KFs that do not load
-		};
-		Kind kind;
-		std::string text;
-
-		bool operator==(const Problem&) const = default;
-	};
-	void ReportProblem(Problem::Kind kind, const std::string& text);
-	std::vector<Problem> GetProblems();
-
 	// The forms an actor's sets are looked up under.
 	struct Identity
 	{

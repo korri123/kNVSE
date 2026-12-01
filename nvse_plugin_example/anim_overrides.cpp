@@ -55,9 +55,6 @@ namespace
 	// Registration counter, stored in SavedAnims::sequence.
 	UInt32 s_sequence = 0;
 
-	std::mutex s_problemsMutex;
-	std::vector<Overrides::Problem> s_problems;
-
 	// One thread compiles at a time (CompileConditionScript caches the scripts by their text).
 	std::mutex s_compileMutex;
 	std::atomic<bool> s_conditionsWaiting = false;
@@ -277,7 +274,6 @@ namespace
 			// Logged once per condition, because a mod's JSON gives the same one to every folder.
 			ERROR_LOG_ONCE(FormatString("Condition '%s' failed to compile (see the console for the error): the animations of the sets that have it are disabled",
 				set.conditionScriptText.data()));
-			Overrides::ReportProblem(Overrides::Problem::Kind::Condition, std::string(set.conditionScriptText));
 			set.conditionFailed.store(true, std::memory_order_relaxed);
 			return nullptr;
 		}
@@ -619,8 +615,6 @@ void Overrides::Clear()
 	s_retiredSets.clear();
 	s_conditionsWaiting.store(false, std::memory_order_relaxed);
 	s_generation.fetch_add(1, std::memory_order_release);
-	std::scoped_lock problemsLock(s_problemsMutex);
-	s_problems.clear();
 }
 
 const OverrideOrigin* Overrides::GetOrigin(OverrideOrigin::Kind kind, std::string_view name, std::string_view jsonFile, int jsonPriority)
@@ -716,20 +710,6 @@ void Overrides::ForEachSet(const std::function<void(const SetView&)>& visitor)
 		for (UInt32 i = 0; i < size; ++i)
 			visitor({ stack.sets[i].get(), identifier, isModIndex, firstPerson, groupId, size - 1 - i, size });
 	});
-}
-
-void Overrides::ReportProblem(Problem::Kind kind, const std::string& text)
-{
-	Problem problem{ kind, text };
-	std::scoped_lock lock(s_problemsMutex);
-	if (std::ranges::find(s_problems, problem) == s_problems.end())
-		s_problems.push_back(std::move(problem));
-}
-
-std::vector<Overrides::Problem> Overrides::GetProblems()
-{
-	std::scoped_lock lock(s_problemsMutex);
-	return s_problems;
 }
 
 bool Overrides::HasGroup(bool firstPerson, UInt16 groupId)

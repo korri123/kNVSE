@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 #include "GameAPI.h"
@@ -11,41 +12,29 @@ namespace KnvseMenu
 	namespace
 	{
 		// The settings of kNVSE.ini by category: changed in memory at once (Setting::apply says when they take
-		// effect), saved to the INI when the menu closes
+		// effect), saved to the INI when the menu closes. Text settings are edited in the INI only
 		class SettingsPage final : public Page
 		{
 		public:
 			const char* GetTitle() const override { return "Settings"; }
 
-			std::string GetHeading(Side side) const override
-			{
-				return side == Side::Left ? "Category" : "Setting";
-			}
-
 			void Build(const Context& context, std::vector<Row>& left, std::vector<Row>& right) override
 			{
-				// in the order of the table, those with a setting the filter matches
+				// those with a setting the filter matches
 				categories.clear();
-				for (const auto& setting : Settings::All())
+				for (const auto* category : Settings::Categories())
 				{
-					if (std::ranges::find(categories, setting.category) == categories.end())
-						categories.push_back(setting.category);
+					if (std::ranges::any_of(Settings::All(), [&](const Settings::Setting& setting) { return IsShown(setting, category, context.filter); }))
+						categories.push_back(category);
 				}
-				std::erase_if(categories, [&](const char* category)
-				{
-					return std::ranges::none_of(Settings::All(), [&](const Settings::Setting& setting)
-					{
-						return setting.category == category && Matches(setting, context.filter);
-					});
-				});
 				for (const auto* category : categories)
 					left.push_back({ .text = category });
 
 				shown.clear();
-				const auto* category = context.leftRow < static_cast<int>(categories.size()) ? categories[context.leftRow] : nullptr;
+				selectedCategory = context.leftRow < static_cast<int>(categories.size()) ? categories[context.leftRow] : nullptr;
 				for (const auto& setting : Settings::All())
 				{
-					if (setting.category != category || !Matches(setting, context.filter))
+					if (!IsShown(setting, selectedCategory, context.filter))
 						continue;
 					shown.push_back(&setting);
 					Row row{ .text = setting.label, .dim = !Settings::IsRequirementMet(setting) };
@@ -53,13 +42,16 @@ namespace KnvseMenu
 						row.check = Settings::GetNumber(setting) != 0.0 ? Row::Check::On : Row::Check::Off;
 					else
 					{
-						row.value = Settings::GetText(setting);
-						row.adjustable = !setting.IsString();
+						row.value = GetValueText(setting);
+						row.arrows = Row::Arrows::Value;
 					}
-					if (Settings::NeedsRestart(setting))
-						row.value += row.value.empty() ? "restart" : "  restart";
 					right.push_back(std::move(row));
 				}
+			}
+
+			std::string GetHeading() const override
+			{
+				return selectedCategory ? selectedCategory : "";
 			}
 
 			std::string Describe(Side side, int row) const override
@@ -68,42 +60,29 @@ namespace KnvseMenu
 				if (!shownSetting)
 					return {};
 				const auto& setting = *shownSetting;
+				// its summary, and on a second line what it takes to be in effect
 				std::string text = setting.summary;
-				const auto missing = MissingRequirements(setting);
-				if (!missing.empty())
-					text += std::format("\nRequires {}.", missing);
+				const char* separator = "\n";
+				if (const auto missing = MissingRequirements(setting); !missing.empty())
+				{
+					text += std::format("{}Requires {}.", separator, missing);
+					separator = " ";
+				}
 				switch (setting.apply)
 				{
 				case Settings::Apply::Live:
 					break;
 				case Settings::Apply::NewAnimations:
-					text += "\nApplies to animations loaded after the change.";
+					text += std::format("{}Applies to animations loaded after the change.", separator);
 					break;
 				case Settings::Apply::RestartToEnable:
-					text += "\nTurning it on needs a restart.";
+					text += std::format("{}Enabling requires a restart.", separator);
 					break;
 				case Settings::Apply::Restart:
-					text += "\nNeeds a restart.";
+					text += std::format("{}Requires a restart.", separator);
 					break;
 				}
-				if (setting.IsString())
-					text += "\nEdit in kNVSE.ini.";
 				return text;
-			}
-
-			std::string GetHelp() const override
-			{
-				return "Enter: toggle   Left/Right: change   Del: default";
-			}
-
-			std::string GetButton(int button) const override
-			{
-				switch (button)
-				{
-				case 0: return "Default";
-				case 1: return "All defaults";
-				default: return {};
-				}
 			}
 
 			bool Activate(Side side, int row) override
@@ -116,7 +95,7 @@ namespace KnvseMenu
 				return true;
 			}
 
-			bool Adjust(Side side, int row, int direction) override
+			bool Adjust(Side side, int row, int direction, int& selectedRow) override
 			{
 				const auto* shownSetting = Shown(side, row);
 				if (!shownSetting)
@@ -124,8 +103,6 @@ namespace KnvseMenu
 				const auto& setting = *shownSetting;
 				if (setting.IsBool())
 					return Activate(side, row);
-				if (setting.IsString())
-					return false;
 				const double step = setting.step > 0.0 ? setting.step : std::holds_alternative<float*>(setting.value) ? (setting.max - setting.min) / 20.0 : 1.0;
 				// on the grid of steps, so that a value typed into the INI comes back to it
 				const double value = Settings::GetNumber(setting);
@@ -135,43 +112,36 @@ namespace KnvseMenu
 				return true;
 			}
 
+			// a setting, or on the left every setting of the category
 			bool Reset(Side side, int row) override
 			{
-				const auto* setting = Shown(side, row);
-				if (!setting)
-					return false;
-				Settings::ResetToDefault(*setting);
-				Settings::MarkEdited(*setting);
-				return true;
-			}
-
-			bool Press(int button, Side side, int row, int& selectedRow) override
-			{
-				if (button == 0)
-					return Reset(side, row);
-				if (button == 1)
+				if (side == Side::Right)
 				{
-					for (const auto& setting : Settings::All())
-					{
-						Settings::ResetToDefault(setting);
-						Settings::MarkEdited(setting);
-					}
+					const auto* setting = Shown(side, row);
+					if (!setting)
+						return false;
+					ResetSetting(*setting);
 					return true;
 				}
-				return false;
+				if (row < 0 || row >= static_cast<int>(categories.size()))
+					return false;
+				for (const auto& setting : Settings::All())
+				{
+					if (IsShown(setting, categories[row], {}))
+						ResetSetting(setting);
+				}
+				return true;
 			}
 
 			void Close() override
 			{
 				Settings::Save();
-				std::string restart;
-				for (const auto& setting : Settings::All())
+				const bool restart = std::ranges::any_of(Settings::All(), [](const Settings::Setting& setting)
 				{
-					if (Settings::WasEdited(setting) && Settings::NeedsRestart(setting))
-						restart += restart.empty() ? setting.label : std::format(", {}", setting.label);
-				}
-				if (!restart.empty())
-					QueueUIMessage(std::format("kNVSE: restart to apply {}", restart).c_str(), 0, nullptr, nullptr, 4.0f, false);
+					return Settings::WasEdited(setting) && Settings::NeedsRestart(setting);
+				});
+				if (restart)
+					QueueUIMessage("kNVSE: Restart the game to apply your changes.", 0, nullptr, nullptr, 4.0f, false);
 			}
 
 		private:
@@ -183,10 +153,24 @@ namespace KnvseMenu
 				return shown[row];
 			}
 
-			static bool Matches(const Settings::Setting& setting, std::string_view filter)
+			static bool IsShown(const Settings::Setting& setting, const char* category, std::string_view filter)
 			{
-				return filter.empty() || sv::contains_ci(setting.label, filter) || sv::contains_ci(setting.key, filter)
-					|| sv::contains_ci(setting.summary, filter);
+				return setting.category == category && !setting.IsString()
+					&& (filter.empty() || sv::contains_ci(setting.label, filter) || sv::contains_ci(setting.key, filter)
+						|| sv::contains_ci(setting.summary, filter));
+			}
+
+			// A value's name where it has one, else the number
+			static std::string GetValueText(const Settings::Setting& setting)
+			{
+				const auto index = static_cast<size_t>(std::lround(Settings::GetNumber(setting) - setting.min));
+				return index < setting.valueNames.size() ? setting.valueNames[index] : Settings::GetText(setting);
+			}
+
+			static void ResetSetting(const Settings::Setting& setting)
+			{
+				Settings::ResetToDefault(setting);
+				Settings::MarkEdited(setting);
 			}
 
 			static std::string MissingRequirements(const Settings::Setting& setting)
@@ -202,6 +186,7 @@ namespace KnvseMenu
 			}
 
 			std::vector<const char*> categories;
+			const char* selectedCategory = nullptr;
 			std::vector<const Settings::Setting*> shown;
 		};
 	}
