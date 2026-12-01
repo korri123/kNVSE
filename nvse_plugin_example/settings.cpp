@@ -260,7 +260,7 @@ namespace Settings
 				Assign(setting, setting.defaultValue);
 		}
 
-		// Writes the value in the INI's text format: floats with six decimals.
+		// Writes the value chosen (one that waits for a restart too) in the INI's text format: floats with six decimals.
 		void Write(CSimpleIniA& ini, const Setting& setting, bool withComment)
 		{
 			const auto comment = withComment ? std::format("; {}", setting.description) : std::string();
@@ -270,9 +270,9 @@ namespace Settings
 				if constexpr (std::is_same_v<T, std::string>)
 					ini.SetValue(setting.section, setting.key, value->c_str(), commentText);
 				else if constexpr (std::is_same_v<T, float>)
-					ini.SetDoubleValue(setting.section, setting.key, *value, commentText);
+					ini.SetDoubleValue(setting.section, setting.key, GetNumber(setting), commentText);
 				else
-					ini.SetLongValue(setting.section, setting.key, static_cast<long>(*value), commentText);
+					ini.SetLongValue(setting.section, setting.key, std::lround(GetNumber(setting)), commentText);
 			}, setting.value);
 		}
 	}
