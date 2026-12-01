@@ -11,6 +11,8 @@ indented by two spaces.
 - Fixed settings that need a restart (e.g. Blend Smoothing) not being saved when changed in the menu
 - Fixed the left hand turning against the wrist when an animation raises the left arm while holding a two-handed
   weapon (e.g. Realtime Pip-Boy Map's Pip-Boy check with the Assault Carbine)
+- Fixed a crash entering Vault 101's birthday party in Tale of Two Wastelands, from animated objects whose model has an
+  editor marker the animation also binds (TTW's birthday cake)
 
 ## 42
 

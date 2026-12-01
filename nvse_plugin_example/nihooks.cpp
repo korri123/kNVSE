@@ -2349,6 +2349,18 @@ NiAVObject* __cdecl FindBackpackToRemoveHook(NiNode* root, const char* name)
     return backpack;
 }
 
+// RemoveEditorMarkers (0x4B5D10) detaches a model's "EditorMarker" node right after ModelLoader loaded the file, and
+// clears only the palette names "EditorMarker" and "EditorMarker:0" to ":2". A multi-target controller slot on the
+// marker or a node below it keeps pointing at the freed node (TTW's BirthdayCake01FX binds every node of the model,
+// the marker included). Clones drop such targets, but TESBoundObject::Clone3D gives a reference the loaded model
+// itself when nothing else holds it, and each update then reads the freed node.
+void __fastcall DetachEditorMarkerHook(NiNode* parent, void*, NiAVObject* marker)
+{
+    if (auto* manager = NiControllerManager::FindForObject(marker))
+        manager->ForgetObjectRecurse(marker);
+    parent->DetachChild(marker);
+}
+
 // NiNode::~NiNode (0xA5E930) releases the children before ~NiObjectNET releases the extra data and then the
 // controllers. A NiControllerManager on the node therefore dies last (for example one owned by its scene alone, like
 // the gore effect FXGorePopHead01), and ~NiControllerSequence would deactivate its active sequences when the palette
@@ -2421,6 +2433,9 @@ namespace NiHooks
         WriteRelCall(0x4AB06A, &QueueBiped3DDetachHook); // BipedAnim::RemovePart
         WriteRelCall(0x87C02C, &RunQueuedBiped3DDetachHook); // TaskQueueInterface::TaskUnpackFunc
         WriteRelCall(0x4AB6F3, &FindBackpackToRemoveHook); // BipedAnim::RemoveBipedWeapon
+        SafeWriteBuf(0x4B5E7B, "\x8B\xCA", 2); // mov ecx, edx: the parent (RemoveEditorMarkers)
+        WriteRelCall(0x4B5E7D, &DetachEditorMarkerHook);
+        PatchMemoryNop(0x4B5E82, 6);
         WriteRelJump(0xA5E930, &NiNodeDestructorHook);
         //WriteRelJump(0xA41110, &NiBlendTransformInterpolator::_Update);
         //WriteRelJump(0xA3FDB0, &NiTransformInterpolator::_Update);
