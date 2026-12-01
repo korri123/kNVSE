@@ -1,43 +1,38 @@
 ---
 title: Installation
-description: Installing kNVSE and finding its log.
+description: Requirements, installation steps, and troubleshooting logs for kNVSE.
 ---
 
 ## Requirements
 
-- Fallout New Vegas (PC).
-- [xNVSE](https://github.com/xNVSE/NVSE/releases) 6.2.7 or newer. With an older version kNVSE shows a message and
-  does not load.
+- Fallout: New Vegas (PC, version 1.4.0.525). The German NoGore edition is not supported.
+- [xNVSE](https://github.com/xNVSE/NVSE/releases) 6.2.7 or newer. If an older version of xNVSE is installed, kNVSE displays an error message at startup and refuses to load.
 
-## Installing
+## Installing kNVSE
 
-Download kNVSE from [Nexus Mods](https://www.nexusmods.com/newvegas/mods/71336) and install the archive with your mod
-manager. Development builds of the latest commit are on the
-[continuous release](https://github.com/korri123/kNVSE/releases/tag/continuous) on GitHub.
+Download kNVSE from [Nexus Mods](https://www.nexusmods.com/newvegas/mods/71336) and install the full archive using your mod manager. Development builds of the latest commit are also available on the GitHub [continuous release](https://github.com/korri123/kNVSE/releases/tag/continuous) page.
 
-The archive is laid out like the game's `Data` folder:
+The archive mirrors the game's `Data` directory:
 
-| File | What it is |
-|---|---|
-| `NVSE\Plugins\kNVSE.dll` | The plugin. |
-| `menus\knvse\`, `menus\prefabs\knvse\` | The in-game menu, *Settings > kNVSE*. |
+| Path | Contents |
+| --- | --- |
+| `NVSE\Plugins\kNVSE.dll` | The kNVSE plugin DLL. |
+| `menus\knvse\` and `menus\prefabs\knvse\` | XML files for the in-game *Settings > kNVSE* menu. |
 
-Install all of it. With only the DLL installed, opening *Settings > kNVSE* shows an error message instead of the
-menu.
+Install every file in the archive. If only `kNVSE.dll` is installed, or if the `menus` files are from a different version of kNVSE, opening *Settings > kNVSE* shows an error message instead of the menu.
 
-The first launch creates `Data\NVSE\Plugins\kNVSE.ini` with every setting at its default. See
-[Settings](/kNVSE/reference/settings/) for what each one does.
+On first launch, kNVSE automatically creates `Data\NVSE\Plugins\kNVSE.ini` with all settings at their defaults. See [Settings](/kNVSE/reference/settings/) for descriptions of each option.
 
-## Animation mods
+## Installing animation mods
 
-kNVSE on its own changes how the game's animations blend. Animation mods that need kNVSE put their KF files in
-`Data\Meshes\AnimGroupOverride` or register them from scripts (see [Animation overrides](/kNVSE/reference/animation-overrides/)).
-Install them with your mod manager like any other mod. To see which mods animate a weapon or actor, and to turn them
-off or reorder them, open *Settings > kNVSE* in game.
+kNVSE's built-in animation fixes are active immediately after installation.
 
-## Logs and reporting problems
+Animation packs that require kNVSE place their KF files and JSON configs in `Data\Meshes\AnimGroupOverride`, or register animations through NVSE scripts (see [Animation overrides](/kNVSE/reference/animation-overrides/)). Install animation packs with your mod manager like any other mod.
 
-kNVSE writes `kNVSE.log` next to `FalloutNV.exe`. Report bugs on
-[GitHub](https://github.com/korri123/kNVSE/issues). For a crash, include the log from
-[Crash Logger](https://www.nexusmods.com/newvegas/mods/72317) (the `Crash Logs` folder in the game folder) and
-`kNVSE.log`.
+If multiple animation mods affect the same weapon or actor, open *Settings > kNVSE* in game and switch to the **Animations** tab to reorder them or disable specific files.
+
+## Logs and reporting bugs
+
+kNVSE writes its log to `kNVSE.log` in the main game directory (next to `FalloutNV.exe`).
+
+Report bugs on [GitHub Issues](https://github.com/korri123/kNVSE/issues). If you are reporting a crash, attach both `kNVSE.log` and the crash log from [Crash Logger](https://www.nexusmods.com/newvegas/mods/72317) (found in the game's `Crash Logs` folder).
