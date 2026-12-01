@@ -9,6 +9,10 @@ indented by two spaces.
 
 - Fixed first person reloads with their own timing (e.g. New Vegas Animation Overhaul's Caravan Shotgun) ending early
   when sneaking or standing up during them, which could cut the reload short and leave the gun stuck half open
+- Fixed animations played as idles (e.g. B42 Quickthrow's throw, hit reactions) starting early and skipping their
+  first moments, which threw B42 Quickthrow's grenades out of sync with the arm
+- Fixed a crash with B42 Quickthrow when its hidden thrower creature turned
+- Fixed the Settings menu cutting off its last option (Controls) when Stewie's Tweaks also adds one
 
 ## 41
 
