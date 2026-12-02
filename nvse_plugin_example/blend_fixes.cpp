@@ -279,19 +279,20 @@ namespace
 		return true;
 	}
 
-	// Returns the third person sequence switched to
+	// Returns the third person sequence switched to, or null if the third person attack wasn't switched (the group has
+	// no variant: throws have no attackThrowIS KFs, and VATS plays them while the player counts as aiming)
 	BSAnimGroupSequence* TransitionAttackWithVariants(AnimData* animData3rd, AnimData* animData1st, AnimGroupID targetGroupId,
 		bool toIronSights)
 	{
 		const auto blend3rd = GetAimBlendTime(animData3rd, toIronSights);
 		// Looked up once: once started, an override's variant counts as played and the next lookup picks another
 		auto* target3rd = GetAnimByGroupID(animData3rd, targetGroupId);
-		TransitionToVariant(animData3rd, target3rd, kSequence_Weapon, blend3rd);
+		const bool switched3rd = TransitionToVariant(animData3rd, target3rd, kSequence_Weapon, blend3rd);
 		TransitionToVariant(animData3rd, GetAnimByGroupID(animData3rd, static_cast<AnimGroupID>(targetGroupId + 1)), kSequence_WeaponUp, blend3rd); // up
 		TransitionToVariant(animData3rd, GetAnimByGroupID(animData3rd, static_cast<AnimGroupID>(targetGroupId + 2)), kSequence_WeaponDown, blend3rd); // down
 
 		TransitionToVariant(animData1st, GetAnimByGroupID(animData1st, targetGroupId), kSequence_Weapon, GetAimBlendTime(animData1st, toIronSights));
-		return target3rd;
+		return switched3rd ? target3rd : nullptr;
 	}
 
 	void ApplyAttackTransitionFix(bool toIronSights)
@@ -320,7 +321,11 @@ namespace
 		const auto curGroupId = curWeaponAnim->animGroup->groupID;
 		const auto targetGroupId = static_cast<AnimGroupID>(toIronSights ? curGroupId + 3 : curGroupId - 3);
 
+		// The action (attack, throw) ends with its sequence: it moves to the variant only if that plays now. Given
+		// another (or no) sequence, the engine drops the action and a throw is never released.
 		auto* finalSequence = TransitionAttackWithVariants(animData3rd, animData1st, targetGroupId, toIronSights);
+		if (!finalSequence)
+			return;
 		const auto animAction = static_cast<Decoding::AnimAction>(highProcess->GetCurrentAnimAction());
 		GameFuncs::Actor_SetAnimActionAndSequence(player, animAction, finalSequence);
 	}

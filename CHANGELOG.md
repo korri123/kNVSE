@@ -5,6 +5,11 @@ One section per release, newest first. `scripts\release-notes.ps1` takes a versi
 dropped), so write each entry as one bullet that reads well without formatting. A bullet may continue on lines
 indented by two spaces.
 
+## 45
+
+- Fixed thrown weapons (e.g. Dead Money's throwing spears and knives) never leaving the hand in VATS: the throw
+  replayed over and over with the camera on the player, and the weapon was given back on leaving VATS
+
 ## 44
 
 - Fixed the left hand turning against the wrist with Realtime Pip-Boy Map on some two-handed weapons
