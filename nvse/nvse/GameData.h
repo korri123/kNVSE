@@ -171,7 +171,7 @@ public:
 
 	// In Editor: 430 = ONAM array and 434 ONAM array count. Allocated at 0438
 	
-	bool IsLoaded() const { return modIndex != 0xFF; }
+	bool IsLoaded() const { return true; }
 
 	bool IsSmall() const { return (flags & 0x100) != 0; }
 	bool IsOverlay() const { return (flags & 0x200) != 0; }
@@ -179,10 +179,6 @@ public:
 	bool IsSpecial() const { return (flags & 0x700) != 0; }
 
 	ModInfo* GetIndexFile(UInt32 index) const;
-
-	void AdjustFormIDFileIndex(UInt32& formID) const;
-
-	UInt32 GetAsFormID() const;
 
 #if RUNTIME
 	static ModInfo* GetFileForTempID(UInt32 formID);
@@ -264,7 +260,7 @@ public:
 	DataHandler();
 	~DataHandler();
 
-	UInt32							flags;					// 000
+	UInt8							flags;					// 000
 	BoundObjectListHead				* boundObjectList;		// 004
 	tList<TESPackage>				packageList;			// 008
 	tList<TESWorldSpace>			worldSpaceList;			// 010
@@ -355,8 +351,6 @@ public:
 
 	bool SupportsNewFileTypes() const { return flags & HAS_NEW_PLUGIN_TYPES; }
 	static bool HasNewFileTypeSupport() { return Get()->SupportsNewFileTypes(); }
-
-	ModInfo* GetModByFormID(UInt32 formID) const;
 
 	ModInfo* GetMod(UInt32 auiIndex) const;
 

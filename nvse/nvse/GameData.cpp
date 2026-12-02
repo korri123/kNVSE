@@ -15,13 +15,6 @@ DataHandler* DataHandler::Get() {
 
 #endif
 
-ModInfo* DataHandler::GetModByFormID(UInt32 formID) const {
-	UInt32 modIndex = (formID >> 24) & 0xFF;
-	if (SupportsNewFileTypes() && modIndex >= 0xFD)
-		modIndex = formID;
-	return GetMod(modIndex);
-}
-
 ModInfo* DataHandler::GetMod(UInt32 auiIndex) const {
 #if RUNTIME
 	return ThisStdCall<ModInfo*>(0x465010, this, auiIndex);
@@ -52,7 +45,7 @@ const char* DataHandler::GetNthModName(UInt8 modIndex) const {
 	ModInfo* modInfo = modList.GetMod(modIndex);
 	if (modInfo)
 		return modInfo->name;
-
+	
 	return "";
 }
 
@@ -147,7 +140,7 @@ UInt32 DataHandler::BuildFormID(UInt8 mainIndex, UInt32 formIndex, UInt16 second
 			formID = 0xFE000000 | UInt32(secondIndex) << 12 | (formIndex & 0x00000FFF);
 		return formID;
 	}
-
+	
 	formID = UInt32(mainIndex) << 24 | (formIndex & 0x00FFFFFF);
 	return formID;
 }
@@ -181,36 +174,6 @@ ModInfo* ModInfo::GetIndexFile(UInt32 index) const {
 #else
 	return ThisStdCall<ModInfo*>(0x4DE2F0, this, index);
 #endif
-}
-
-void ModInfo::AdjustFormIDFileIndex(UInt32& formID) const {
-	const ModInfo* pIndexFile = this;
-	if (DataHandler::HasNewFileTypeSupport() && pIndexFile->IsSpecial()) {
-		if (IsOverlay()) {
-			pIndexFile = GetIndexFile(1);
-			if (!pIndexFile)
-				pIndexFile = this;
-		}
-
-		if (pIndexFile->IsMedium()) {
-			formID = 0xFD000000 | UInt32(pIndexFile->secondIndex) << 16 | (formID & 0x0000FFFF);
-			return;
-		}
-
-		if (pIndexFile->IsSmall()) {
-			formID = 0xFE000000 | UInt32(pIndexFile->secondIndex) << 12 | (formID & 0x00000FFF);
-			return;
-		}
-	}
-
-	const UInt32 ucIndex = pIndexFile->modIndex;
-	formID = UInt32(pIndexFile->modIndex) << 24 | (formID & 0x00FFFFFF);
-}
-
-UInt32 ModInfo::GetAsFormID() const {
-	UInt32 formID = 0;
-	AdjustFormIDFileIndex(formID);
-	return formID;
 }
 
 #if RUNTIME

@@ -690,15 +690,24 @@ std::string Overrides::FormKey(UInt32 identifier, bool isModIndex)
 	{
 		if (identifier == kEveryone)
 			return "everyone";
-		const char* modName = DataHandler::Get()->GetNthModName(identifier);
-		return *modName ? ToLower(modName) : std::format("{:02x}", identifier);
+
+		const ModInfo* mod = DataHandler::Get()->GetMod(identifier);
+		return mod ? ToLower(mod->name) : std::format("{:08x}", identifier);
 	}
 	const auto modIndex = identifier >> 24;
 	// A form created at run time has no plugin.
-	const char* modName = modIndex != kEveryone ? DataHandler::Get()->GetNthModName(modIndex) : "";
-	if (!*modName)
+	const ModInfo* mod = modIndex != kEveryone ? DataHandler::Get()->GetMod(identifier) : nullptr;
+	if (!mod)
 		return std::format("{:08x}", identifier);
-	return std::format("{}:{:06x}", ToLower(modName), identifier & 0xFFFFFF);
+
+	UInt32 nakedID = identifier & 0xFFFFFF;
+	if (DataHandler::Get()->SupportsNewFileTypes() && mod->IsSpecial()) {
+		if (mod->IsSmall())
+			nakedID = identifier & 0xFFF;
+		else if (mod->IsMedium())
+			nakedID = identifier & 0xFFFF;
+	}
+	return std::format("{}:{:06x}", ToLower(mod->name), nakedID);
 }
 
 void Overrides::ForEachSet(const std::function<void(const SetView&)>& visitor)
@@ -749,8 +758,10 @@ void Overrides::CollectCandidates(const Identity& identity, bool firstPerson, UI
 	// (an NPC's base form is its actor base, and a reference created at run time has everyone's "mod index").
 	UInt32 tried[std::size(formIds)];
 	size_t numTried = 0;
-	UInt8 modIndices[std::size(formIds) + 1];
+	UInt32 modIndices[std::size(formIds) + 1];
 	size_t numModIndices = 0;
+
+	const bool specialIndices = DataHandler::Get()->SupportsNewFileTypes();
 
 	std::shared_lock lock(s_mutex);
 	const auto append = [&](OverrideMap& map, UInt32 identifier)
@@ -767,7 +778,14 @@ void Overrides::CollectCandidates(const Identity& identity, bool firstPerson, UI
 			continue;
 		tried[numTried++] = formId;
 		append(s_maps[firstPerson][kForms], formId);
-		const auto modIndex = static_cast<UInt8>(formId >> 24);
+		const UInt8 compileIndex = static_cast<UInt8>(formId >> 24);
+		UInt32 modIndex = compileIndex;
+		if (specialIndices) {
+			if (compileIndex == 0xFE)
+				modIndex = formId & 0xFFFFF000;
+			else if (compileIndex == 0xFD)
+				modIndex = formId & 0xFFFF0000;
+		}
 		if (std::find(modIndices, modIndices + numModIndices, modIndex) == modIndices + numModIndices)
 			modIndices[numModIndices++] = modIndex;
 	}

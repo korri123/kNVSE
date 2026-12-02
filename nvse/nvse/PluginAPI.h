@@ -667,7 +667,7 @@ struct NVSEScriptInterface
 struct NVSEDataInterface
 {
 	enum {
-		kVersion = 4
+		kVersion = 5
 	};
 
 	UInt32		version;
@@ -715,6 +715,9 @@ struct NVSEDataInterface
 		kNVSEData_PluginFormExtraDataRemoveByName,
 		kNVSEData_PluginFormExtraDataRemoveByPtr,
 
+		kNVSEData_AdjustFormIDForMod,
+		kNVSEData_AdjustFormIDForModByName,
+
 		kNVSEData_FuncMax,
 	};
 	void* (*GetFunc)(UInt32 funcID);
@@ -737,6 +740,9 @@ class PluginFormExtraData;
 typedef PluginFormExtraData* (__fastcall* _PluginFormExtraData_Get)(const TESForm* form, const char* name);
 typedef bool (__fastcall* _PluginFormExtraData_Add)(TESForm* form, PluginFormExtraData* formExtraData);
 typedef bool (__fastcall* _PluginFormExtraData_RemoveByName)(TESForm* form, const char* name);
+
+typedef bool(__fastcall* _AdjustFormIDForMod)(const ModInfo* mod, UInt32& formID);
+typedef bool(__fastcall* _AdjustFormIDForModByName)(const char* modName, UInt32& formID);
 
 // --- PluginFormExtraData (xNVSE 6.4.9+, NVSEDataInterface v4) ---
 // Data a plugin attaches to a form, by name (one per name and form). NVSE removes it when the form is destroyed or a
