@@ -8,6 +8,7 @@
 #include "anim_switch.h"
 #include "blend_fixes.h"
 #include "hooks.h"
+#include "SafeWrite.h"
 #include "sequence_extradata.h"
 
 void SetAnimDataState(AnimData* animData, BSAnimGroupSequence* pkSequence)
@@ -401,4 +402,67 @@ float MovementBlendFixes::GetStrideMismatch(AnimData* animData, const NiControll
 	const NiPoint3 stride = GetStride(SampleFeetAt(interpolators, legs, fTime));
 	ResetLastTimes(interpolators);
 	return (stride - GetCurrentStride(legs)).SqrLength();
+}
+
+namespace
+{
+	// How far an animation's root must get from where it starts for the animation to count as moving the actor.
+	// Vanilla animations without intended motion drift up to 4 units (1hmequip); the shortest vanilla lunges, the side
+	// power attacks, travel 30 and more.
+	constexpr float kMinRootTravel = 16.0f;
+	constexpr int kRootTravelSamples = 32;
+
+	// Returns whether the sequence moves the actor by root motion. Sampled once per sequence and actor.
+	bool MovesRoot(AnimData* animData, NiControllerSequence* sequence)
+	{
+		auto* extraData = SequenceExtraDatas::GetOrCreate(sequence);
+		if (!extraData)
+			return false;
+		if (std::isnan(extraData->fRootTravel))
+		{
+			const MovementBlendFixes::RootTrack track(animData, sequence);
+			extraData->fRootTravel = track ? track.MaxDistanceFromStart(kRootTravelSamples) / MovementBlendFixes::GetRootScale(animData) : 0.0f;
+		}
+		return extraData->fRootTravel >= kMinRootTravel;
+	}
+
+	// Returns whether an animation outside the movement section that is not easing out moves the actor
+	bool OtherAnimationMovesRoot(AnimData* animData)
+	{
+		for (auto* sequence : animData->controllerManager->m_kActiveSequences)
+		{
+			auto* bsSequence = static_cast<BSAnimGroupSequence*>(sequence);
+			if (!bsSequence || NOT_TYPE(bsSequence, BSAnimGroupSequence) || !bsSequence->animGroup || bsSequence->animGroup->GetSequenceType() == kSequence_Movement)
+				continue;
+			const auto eState = bsSequence->m_eState;
+			if (eState != NiControllerSequence::ANIMATING && eState != NiControllerSequence::EASEIN && eState != NiControllerSequence::TRANSDEST)
+				continue;
+			if (MovesRoot(animData, bsSequence))
+				return true;
+		}
+		return false;
+	}
+
+	// NiControllerSequence::GetState of pLastMovementSequence in Animation::Update (Animation at [ebp-0x18C]). With no
+	// movement group playing, the engine drops the movement delta while the last movement sequence eases out, so that a
+	// walk or run fading out alone (its weight renormalized to all of the root's) does not slide the actor. That also
+	// dropped the root motion of everything else: an attack started from a run (the NPC stops for it, and the run fades
+	// out over its blend, 0.3 s for 1hmfastforward) lost the start of its lunge, most of it at a fast attack speed.
+	// While another animation moves the root, the run's share is weighted against it like any blend, so the delta is
+	// kept.
+	NiControllerSequence::AnimState __fastcall LastMovementStateHook(const NiControllerSequence* last)
+	{
+		const auto eState = last->m_eState;
+		if (eState == NiControllerSequence::INACTIVE || !g_pluginSettings.fixRootMotionAfterMovement)
+			return eState;
+		auto* animData = GET_CALLER_VAR(AnimData*, -0x18C);
+		return OtherAnimationMovesRoot(animData) ? NiControllerSequence::INACTIVE : eState;
+	}
+}
+
+void MovementBlendFixes::WriteDelayedHooks()
+{
+	// Animation::Update. Written late: NVAC replaces this GetState call with its body once the plugins have loaded.
+	// The call after it (0x493300), which forgets the sequence once it is inactive, keeps the real state.
+	WriteRelCall(0x4932C6, LastMovementStateHook);
 }

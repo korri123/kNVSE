@@ -32,6 +32,8 @@ public:
     float fArrivalDistance = NAN;
     // A stop animation's total root motion at scale 1 (MovementTransitions' arrivals), once sampled
     float fRootDistance = NAN;
+    // How far the sequence's root gets from where it starts, at scale 1 (MovementBlendFixes), once sampled
+    float fRootTravel = NAN;
     std::optional<AdditiveSequenceMetadata> additiveMetadata;
     // Per bone weight multipliers of an additive sequence (SetAnimAdditiveInterpsWeightMult), by the sequence's
     // interpolator: applied whenever it attaches, for as long as the sequence is in its manager

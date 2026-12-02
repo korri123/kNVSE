@@ -9,6 +9,8 @@ indented by two spaces.
 
 - Fixed thrown weapons (e.g. Dead Money's throwing spears and knives) never leaving the hand in VATS: the throw
   replayed over and over with the camera on the player, and the weapon was given back on leaving VATS
+- Fixed NPCs that run into a power attack standing in place for the first part of its lunge (a vanilla bug, worst
+  with fast melee weapons)
 
 ## 44
 

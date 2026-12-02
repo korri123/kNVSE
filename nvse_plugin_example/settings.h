@@ -42,6 +42,7 @@ struct PluginINISettings
     bool fixModReloadAnims{};
     bool fixNPCLoopingReloads{};
     bool fixAccumRootBlend{};
+    bool fixRootMotionAfterMovement{};
     bool fixAimUpDownVariants{};
     bool fixIdleStrafing{};
     bool fixBlendAnimMultipliers{};

@@ -1504,6 +1504,7 @@ void WriteDelayedHooks()
 	AmmoKeys::WriteDelayedHooks();
 	WeaponFire::WriteHooks();
 	BlendFixes::WriteDelayedHooks();
+	MovementBlendFixes::WriteDelayedHooks();
 	RespectEndKey::WriteDelayedHooks();
 	if (g_pluginSettings.blendSmoothing)
 	{
