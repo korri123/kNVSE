@@ -5,6 +5,10 @@ One section per release, newest first. `scripts\release-notes.ps1` takes a versi
 dropped), so write each entry as one bullet that reads well without formatting. A bullet may continue on lines
 indented by two spaces.
 
+## 44
+
+- Fixed the left hand turning against the wrist with Realtime Pip-Boy Map on some two-handed weapons
+
 ## 43
 
 - Redesigned the in-game menu (Settings > kNVSE)

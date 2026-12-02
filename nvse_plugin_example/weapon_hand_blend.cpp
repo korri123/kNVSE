@@ -45,7 +45,15 @@ namespace
     // Sharpens agreement: a hand accepted by only part of the blend's weight quickly yields to the next reference
     constexpr int kAgreementExponent = 8;
     constexpr float kMinReferenceWeight = 1e-4f;
-    // The left hand touches the weapon while within this distance outside the weapon model's bounding sphere (game units)
+    // The left hand (its node, at the wrist) touches the weapon while inside the weapon model's bounding sphere and within
+    // kContactDistance of a vertex of the model (where its vertices can be read); contact falls to 0 over kContactMargin
+    // beyond either. The sphere is a poor fit for a long gun: the arm raised to look at the Pip-Boy beside a lowered
+    // Assault Carbine (Realtime Pip-Boy Map's Check.kf) is 2.7 units outside it but 25.7 from the gun's nearest vertex.
+    // Measured on the vanilla (and NVMIM) two-handed weapons, aim and aimIS, 1st and 3rd person: 1.9-5.9 units from a
+    // vertex where the hand holds the weapon. The vertices only take contact away: the sphere's margin also decides
+    // which pistol poses hold the weapon with the support hand (3-4.7 units from a vertex, up to 3.5 outside the
+    // sphere), and counting those as well moved pistols in third person more relative to both hands.
+    constexpr float kContactDistance = 8.0f;
     constexpr float kContactMargin = 4.0f;
     // A smaller bound means no weapon model is attached; contact is then not tested
     constexpr float kMinWeaponRadius = 1.0f;
@@ -217,17 +225,30 @@ namespace
         return transform;
     }
 
-    // 1 while the left hand touches the weapon model's bounding sphere, falling to 0 at kContactMargin outside of it.
-    // 1 when there is no model to test against.
-    float Contact(const NiTransform& weaponRelativeToLeft, const WeaponHandBlend::WeaponBound& bound)
+    // 1 while the left hand touches the weapon model, falling to 0 kContactMargin further out. 1 when there is no model to
+    // test against.
+    float Contact(const NiTransform& weaponRelativeToLeft, const WeaponHandBlend::WeaponShape& shape)
     {
-        if (bound.radius < kMinWeaponRadius)
+        if (shape.radius < kMinWeaponRadius)
             return 1.0f;
         const NiPoint3 hand = Inverse(weaponRelativeToLeft).m_Translate; // left hand in Weapon node space
-        const float outside = (hand - bound.center).Length() - bound.radius;
+        const float outside = (hand - shape.center).Length() - shape.radius;
         if (!std::isfinite(outside))
             return 1.0f;
-        return std::clamp(1.0f - outside / kContactMargin, 0.0f, 1.0f);
+        const float contact = std::clamp(1.0f - outside / kContactMargin, 0.0f, 1.0f);
+        if (!(contact > 0.0f) || shape.vertices.empty())
+            return contact;
+        constexpr float kTouching = kContactDistance * kContactDistance;
+        float nearest = (kContactDistance + kContactMargin) * (kContactDistance + kContactMargin);
+        for (const NiPoint3& vertex : shape.vertices)
+        {
+            const NiPoint3 offset = vertex - hand;
+            const float distance = offset.Dot(offset);
+            if (distance <= kTouching)
+                return contact;
+            nearest = (std::min)(nearest, distance);
+        }
+        return (std::min)(contact, std::clamp(1.0f - (std::sqrt(nearest) - kContactDistance) / kContactMargin, 0.0f, 1.0f));
     }
 
     // "weaponSpace: right|left|body|auto|off" text keys set the space from their time until the next key. Auto (and the
@@ -408,7 +429,7 @@ namespace
     // pose is rigid relative to everything, so there the left hand counts as holding the weapon only if it touches the
     // weapon model.
     void Measure(SequenceInfo& info, const NiControllerSequence& sequence, NiAVObject* weapon, const HandChains& chains,
-                 const WeaponHandBlend::WeaponBound& bound)
+                 const WeaponHandBlend::WeaponShape& shape)
     {
         info.acceptance.clear();
         info.leftSpaceKeys.clear();
@@ -437,8 +458,9 @@ namespace
         auto& relative = t_relative;
         for (auto& samples : relative)
             samples.resize(sampleCount);
+        // Contact is tested only where it decides (Contact walks the model's vertices): -1 until then
         auto& contact = t_contact;
-        contact.resize(sampleCount);
+        contact.assign(sampleCount, -1.0f);
         for (unsigned int i = 0; i < sampleCount; ++i)
         {
             const float time = sampleTime(i);
@@ -448,8 +470,13 @@ namespace
             relative[kRight][i] = weaponLocal;
             relative[kBody][i] = rightHand * weaponLocal;
             relative[kLeft][i] = Inverse(leftHand) * relative[kBody][i];
-            contact[i] = Contact(relative[kLeft][i], bound);
         }
+        const auto contactAt = [&](unsigned int i)
+        {
+            if (contact[i] < 0.0f)
+                contact[i] = Contact(relative[kLeft][i], shape);
+            return contact[i];
+        };
 
         // Prefix sums of per-step motion relative to each reference
         auto& motion = t_motion;
@@ -489,14 +516,14 @@ namespace
             // by the left hand if that touches it. One touching neither (floating, e.g. a levitation gag) stays with
             // the right hand, which keeps the regular blend.
             if (right < kMinWindowMotion && left < kMinWindowMotion && relative[kRight][i].m_Translate.Length() > kFarFromRightHand)
-                raw[i].right = 1.0f - contact[i];
+                raw[i].right = 1.0f - contactAt(i);
             // A left hand that only stays still next to a weapon the right hand holds is not holding it
-            if (raw[i].right > 0.0f)
+            if (raw[i].right > 0.0f && raw[i].left > 0.0f)
             {
 #if _DEBUG
-                notTouching += raw[i].left >= 0.5f && raw[i].left * contact[i] < 0.5f;
+                notTouching += raw[i].left >= 0.5f && raw[i].left * contactAt(i) < 0.5f;
 #endif
-                raw[i].left *= contact[i];
+                raw[i].left *= contactAt(i);
             }
             switch (SpaceAt(sampleTime(i)))
             {
@@ -562,10 +589,10 @@ namespace
         {
             const float toPercent = 100.0f / static_cast<float>(sampleCount);
             DebugPrint(FormatString("WeaponHandBlend: %s holds the weapon in the right hand for %.0f%%, in the left hand for %.0f%% of %.2fs"
-                " (left hand not touching the weapon for %.0f%%, weaponSpace keys for %.0f%%, %u left hand keys, weapon radius %.1f)",
+                " (left hand not touching the weapon for %.0f%%, weaponSpace keys for %.0f%%, %u left hand keys, weapon %u vertices, radius %.1f)",
                 sequence.m_kName.CStr(), toPercent * static_cast<float>(rightSamples), toPercent * static_cast<float>(leftSamples),
                 endTime - beginTime, toPercent * static_cast<float>(notTouching), toPercent * static_cast<float>(explicitSamples),
-                static_cast<unsigned int>(info.leftSpaceKeys.size()), bound.radius));
+                static_cast<unsigned int>(info.leftSpaceKeys.size()), static_cast<unsigned int>(shape.vertices.size()), shape.radius));
         }
 #endif
     }
@@ -1034,20 +1061,55 @@ void WeaponHandBlend::Context::RequireChains()
     m_data->chainsCurrent = bCurrent;
 }
 
-WeaponHandBlend::WeaponBound WeaponHandBlend::Context::GetWeaponBound() const
+namespace
 {
-    WeaponBound bound;
+    thread_local std::vector<NiPoint3> t_weaponVertices;
+
+    // Appends the vertices of the triangle geometry under object that is not hidden, transformed by toWeapon from world
+    // space. Returns false where one cannot be read: vertex data released after the upload to the renderer, or skinned
+    // geometry, whose vertices are posed by bones.
+    bool CollectVertices(NiAVObject* object, const NiTransform& toWeapon, std::vector<NiPoint3>& vertices)
+    {
+        if (object->m_uFlags & NiAVObject::APP_CULLED_MASK)
+            return true;
+        if (NiNode* node = object->GetAsNiNode())
+        {
+            for (NiAVObject* child : node->m_children)
+                if (child && !CollectVertices(child, toWeapon, vertices))
+                    return false;
+            return true;
+        }
+        const auto* geometry = NI_DYNAMIC_CAST(NiTriBasedGeom, object);
+        if (!geometry)
+            return true; // particles (muzzle flashes), lines
+        const NiGeometryData* data = geometry->m_spModelData;
+        if (!data || !data->m_pkVertex || geometry->m_spSkinInstance)
+            return false;
+        const NiTransform transform = toWeapon * Orthonormal(geometry->m_kWorld);
+        for (unsigned int i = 0; i < data->m_usVertices; ++i)
+            vertices.push_back(transform.m_Translate + transform.m_Rotate * data->m_pkVertex[i] * transform.m_fScale);
+        return true;
+    }
+}
+
+WeaponHandBlend::WeaponShape WeaponHandBlend::Context::GetWeaponShape() const
+{
+    WeaponShape shape;
     const NiSphere* world = m_weapon->m_kWorldBound;
     if (!world || !(world->radius > 0.0f) || !(m_weapon->m_kWorld.m_fScale > 0.0f))
-        return bound;
+        return shape;
     const NiTransform toLocal = Inverse(Orthonormal(m_weapon->m_kWorld));
     NiPoint3 center;
     center.x = world->x;
     center.y = world->y;
     center.z = world->z;
-    bound.center = toLocal.m_Translate + toLocal.m_Rotate * center * toLocal.m_fScale;
-    bound.radius = world->radius * toLocal.m_fScale;
-    return bound;
+    shape.center = toLocal.m_Translate + toLocal.m_Rotate * center * toLocal.m_fScale;
+    shape.radius = world->radius * toLocal.m_fScale;
+    auto& vertices = t_weaponVertices;
+    vertices.clear();
+    if (CollectVertices(m_weapon, toLocal, vertices))
+        shape.vertices = vertices;
+    return shape;
 }
 
 const NiAVObject* WeaponHandBlend::Context::GetWeaponModel() const
@@ -1086,7 +1148,7 @@ int WeaponHandBlend::Context::FindOrMeasureSequence(NiInterpolator* weaponInterp
     info.weaponModel = model;
     // A skeleton without a left hand chain keeps the right hand only entry, so the search is not repeated every frame
     if (EnsureChains())
-        Measure(info, sequence, m_weapon, m_data->chains, GetWeaponBound());
+        Measure(info, sequence, m_weapon, m_data->chains, GetWeaponShape());
     return index;
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <vector>
 
 #include "NiNodes.h"
@@ -166,9 +167,12 @@ namespace WeaponHandBlend
 #endif
     };
 
-    // The weapon model's bounding sphere in Weapon node space. Radius is 0 when there is no model.
-    struct WeaponBound
+    // The weapon model in Weapon node space, for telling whether the left hand touches it: its bounding sphere (radius 0:
+    // no model) and the vertices of its visible geometry (empty where one cannot be read: vertex data released, skinned
+    // geometry). The vertices are a view into a per-thread buffer, valid until the next GetWeaponShape on the thread.
+    struct WeaponShape
     {
+        std::span<const NiPoint3> vertices;
         NiPoint3 center = NiPoint3::ZERO;
         float radius = 0.0f;
     };
@@ -205,7 +209,7 @@ namespace WeaponHandBlend
 
     private:
         bool EnsureChains();
-        WeaponBound GetWeaponBound() const;
+        WeaponShape GetWeaponShape() const;
         const NiAVObject* GetWeaponModel() const;
         // Indices into NodeData::sequences, -1 if none. Measuring a new sequence may reallocate the vector.
         int FindSequence(const NiInterpolator* weaponInterpolator) const;
