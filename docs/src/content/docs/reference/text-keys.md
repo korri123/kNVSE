@@ -1,127 +1,168 @@
 ---
 title: Text keys
-description: Every text key kNVSE reads in KF files, with syntax and examples.
+description: Reference and examples for every KF text key added or extended by kNVSE.
 sidebar:
   order: 2
 ---
 
-Text keys are the named, timed markers stored in a KF's `NiTextKeyExtraData` block. Each key is a time (in seconds from the start of the animation) and a text. The game already uses some of them (`Start`, `End`, `Hit`, `Eject`, `Attach`, `Detach`, `Enum:`, `m:`, `Blend:` and others); kNVSE reads the additional keys on this page.
+Text keys are timed markers stored in a KF file's `NiTextKeyExtraData` block. In NifSkope, each entry in the `Text Keys` array has a **Time** (in seconds from the start of the animation) and a **Value** (the key text).
 
-In NifSkope a key is an entry of the `Text Keys` array: a `Time` and a `Value`. On this page keys are written as `time: text`, for example `0.5: loadAmmo`.
+Fallout: New Vegas already uses text keys such as `Start`, `End`, `Hit`, `Eject`, `Attach`, `Detach`, `Blend:`, `m:`, `a:`, and `prn:`. kNVSE adds new text keys and extends a few vanilla keys.
 
-Some rules that apply to every key:
+Examples on this page write each key as `time: value`:
 
-- Write key names as shown. kNVSE's own parsing ignores case for most keys, but some checks compare the name exactly, so the spelling on this page is the safe one.
-- A key longer than 259 characters crashes the game when the KF loads. This is an engine limit.
-- Keys that act at a time (scripts, sounds, ammo, burst shots) act when the animation reaches that time, and act again each time the animation loops or starts over. Keys before the time an animation starts at do not act.
-- You can also change text keys from scripts with [`SetAnimTextKeys`](/kNVSE/reference/commands/#setanimtextkeys), [`AddAnimTextKey`](/kNVSE/reference/commands/#addanimtextkey) and [`RemoveAnimTextKey`](/kNVSE/reference/commands/#removeanimtextkey). The changed keys apply to the KF's next play; plays already running keep the keys they started with.
-
-## Keys with arguments
-
-Keys that take arguments (`aimPitch`, `weaponSpace`, `spawn`, `despawn`, `blendCurve`, `blendInCurve`, `blendOutCurve`, `loadAmmo`, `unloadAmmo`, `anchor`, `anchorTo`) share one form:
-
-```
-name
-name: argument, argument, ...
+```text
+0.0: Start
+0.5: loadAmmo
+1.2: End
 ```
 
-- The name is matched in any case and must be followed by the end of the text, a colon, a space or a tab: `aimPitchFoo` is not an `aimPitch` key.
-- The colon can be left out (`loadAmmo 2` is the same as `loadAmmo: 2`). Spaces and tabs around it are ignored.
-- Arguments are separated by commas, and spaces around each argument are trimmed.
+## General rules
+
+- **Match the spelling and capitalization shown below.** While kNVSE parses several keys case-insensitively, some checks are strictly case-sensitive (including `noFix`, `noBlendSmoothing`, `allowFirstPerson`, `allowClampInLocomotion`, `fDestFrame`, and parts of `respectEndKey`, `noBlend`, and `interruptLoop`).
+- **Stay under 260 characters per key.** Any text key longer than 259 characters crashes the game when the KF loads. This is a game engine limit.
+- **Timed keys trigger on playback.** Keys that act at a timestamp (`Script:`, `scriptLine:`, `SoundPath:`, `loadAmmo`, `unloadAmmo`, and `burstFire` `Hit`/`Eject` keys) fire when playback reaches that timestamp and fire again each time a looping animation wraps around. Keys placed before the animation's starting time do not fire.
+- **Editing keys from scripts:** [`SetAnimTextKeys`](/kNVSE/reference/commands/#setanimtextkeys), [`AddAnimTextKey`](/kNVSE/reference/commands/#addanimtextkey), and [`RemoveAnimTextKey`](/kNVSE/reference/commands/#removeanimtextkey) modify a KF's keys at runtime for future plays (plays already running keep their original keys). Note that `AddAnimTextKey` and `RemoveAnimTextKey` do not re-parse vanilla engine keys (`Start`, `Hit`, `End`), `weaponSpace` is cached until the weapon reloads, and `blendToReloadLoop` remains active for the session once used.
+
+## Argument syntax
+
+kNVSE keys with arguments use one of two formats:
+
+1. **Flexible-argument keys** (`aimPitch`, `weaponSpace`, `spawn`, `despawn`, `blendCurve`, `blendInCurve`, `blendOutCurve`, `loadAmmo`, `unloadAmmo`, `anchor`, `anchorTo`):
+   - Format: `name` or `name: arg1, arg2, ...`
+   - The colon is optional (`loadAmmo 2` and `loadAmmo: 2` are identical), and spaces around the colon or commas are ignored.
+2. **Colon-prefix keys** (`Script:`, `scriptLine:`, `SoundPath:`):
+   - The colon **must** appear immediately after the key name with no space before it (`Script: MyFunc`, not `Script MyFunc`).
 
 ## Timing and blending
 
 ### respectEndKey
 
-`respectEndKey` (or the same key under the name `respectTextKeys`) in a player's first person animation makes that animation decide when the player's action happens and ends in first person.
+Use `respectEndKey` (or its alias [`respectTextKeys`](#respecttextkeys)) in a **player 1st-person animation** so that the 1st-person KF controls action timing and blend times while in 1st person.
 
-The game runs the player's actions (firing, reloading, drawing and holstering the weapon) from the third person animation, even in first person. Without this key, a first person KF whose `Hit`, `Eject`, `Attach`, `Detach` or `End` keys differ from the third person KF's is out of step with what actually happens. With the key, while the player is in first person the third person animation takes the first person KF's key times and blend times. NPCs and the player in third person are not affected.
+By default, Fallout: New Vegas drives firing, reloading, drawing, and holstering timing from the 3rd-person animation even when the player is in 1st person. If your 1st-person KF has different `Hit`, `Eject`, `Attach`, `Detach`, or `End` times than the 3rd-person KF, gameplay events will be out of sync with the 1st-person visuals. Adding `respectEndKey` copies the 1st-person KF's key times and blend times to the player's 3rd-person animation while in 1st person. NPCs and 3rd-person play are unaffected.
 
-```
+```text
 0.0: Start
 0.0: respectEndKey
 0.4: Hit
+0.5: Eject
 0.9: End
 ```
 
-kNVSE repairs some common mistakes in KFs with this key; see [`bFixWrongAKeyInRespectEndKeyAnim`](/kNVSE/reference/settings/#bfixwrongakeyinrespectendkeyanim), [`bFixWrongPrnKey`](/kNVSE/reference/settings/#bfixwrongprnkey) and [`bFixMissingPrnKey`](/kNVSE/reference/settings/#bfixmissingprnkey).
+kNVSE can automatically repair common mistakes in `respectEndKey` KFs; see [`bFixWrongAKeyInRespectEndKeyAnim`](/kNVSE/reference/settings/#bfixwrongakeyinrespectendkeyanim), [`bFixWrongPrnKey`](/kNVSE/reference/settings/#bfixwrongprnkey), and [`bFixMissingPrnKey`](/kNVSE/reference/settings/#bfixmissingprnkey).
 
 ### respectTextKeys
 
-Same as [`respectEndKey`](#respectendkey).
+Alias for [`respectEndKey`](#respectendkey).
 
 ### noBlend
 
-`noBlend` makes the animation start with no blend: it replaces the previous animation at once. It also turns off [blend smoothing](/kNVSE/reference/settings/#bblendsmoothing) for the animation, like [`noBlendSmoothing`](#noblendsmoothing). Works for any actor.
+Disables blending both into and out of the animation so it cuts immediately, and disables [blend smoothing](/kNVSE/reference/settings/#bblendsmoothing) on that animation (just like [`noBlendSmoothing`](#noblendsmoothing)). Works for any actor in 1st and 3rd person.
 
-```
+```text
+0.0: Start
 0.0: noBlend
+1.0: End
 ```
 
 ### noBlendSmoothing
 
-`noBlendSmoothing` makes the animation blend as it does in the game without [`bBlendSmoothing`](/kNVSE/reference/settings/#bblendsmoothing). Use it on animations that rely on the game's original blending.
+Opts an animation out of [`bBlendSmoothing`](/kNVSE/reference/settings/#bblendsmoothing) and [`fBlendSmoothness`](/kNVSE/reference/settings/#fblendsmoothness) so it uses vanilla engine blending. Use this on animations that depend on vanilla blend behavior.
 
-kNVSE adds this key itself (unless the KF has [`noFix`](#nofix)) to the Pip-Boy animations `pipboy.kf` and `pipboyfemale.kf` in `meshes\characters\_1stperson\locomotion\male\` and `female\`, and to KFs whose path contains `B42Inject`, `B42Interact` or `pipboyholopanel_animations`.
+```text
+0.0: Start
+0.0: noBlendSmoothing
+1.0: End
+```
+
+Unless a KF contains [`noFix`](#nofix), kNVSE automatically adds `noBlendSmoothing` to:
+
+- `meshes\characters\_1stperson\locomotion\male\pipboy.kf`
+- `meshes\characters\_1stperson\locomotion\female\pipboyfemale.kf`
+- Any KF whose path contains `B42Inject`, `B42Interact`, or `pipboyholopanel_animations`
 
 ### blendCurve
 
-Sets the shape of the blends into and out of this animation. By default the game blends at a constant rate.
+Sets the easing curve for blending both **into** and **out of** the animation (by default, the game blends at a constant rate). Works with or without `bBlendSmoothing`.
 
-```
+```text
 blendCurve: <curve>
 ```
 
-`<curve>` is one of (names in any case):
+Available `<curve>` values (case-insensitive):
 
 | Curve | Shape |
 | --- | --- |
-| `default` | the game's own blend |
-| `linear` | constant rate |
-| `smooth` | slow at both ends (smoothstep) |
-| `inSine`, `inQuad`, `inCubic`, `inQuart`, `inExpo`, `inCirc` | slow at the start, fast at the end |
-| `outSine`, `outQuad`, `outCubic`, `outQuart`, `outExpo`, `outCirc` | fast at the start, slow at the end |
-| `inOutSine`, `inOutQuad`, `inOutCubic`, `inOutQuart`, `inOutExpo`, `inOutCirc` | slow at both ends |
-| `bezier x1 y1 x2 y2` | a cubic Bézier like CSS `cubic-bezier()`; each value between 0 and 1, commas allowed between them |
+| `default` | Vanilla engine blend (affected by `fBlendSmoothness`). |
+| `linear` | Strictly linear blend (bypasses `fBlendSmoothness`). |
+| `smooth` | Smoothstep (slow start and slow end). |
+| `inSine`, `inQuad`, `inCubic`, `inQuart`, `inExpo`, `inCirc` | Slow start, fast end. |
+| `outSine`, `outQuad`, `outCubic`, `outQuart`, `outExpo`, `outCirc` | Fast start, slow end. |
+| `inOutSine`, `inOutQuad`, `inOutCubic`, `inOutQuart`, `inOutExpo`, `inOutCirc` | Slow start and slow end. |
+| `bezier x1 y1 x2 y2` | Cubic Bézier curve (same parameters as CSS `cubic-bezier()`). Each value must be between `0` and `1`; commas between values are optional. |
 
-Curves that overshoot (back, elastic, bounce) are not offered. A key with a curve kNVSE can't read is ignored and logged.
+Overshooting curves (elastic, back, bounce) are not supported. An unrecognized curve name or missing argument is logged to `kNVSE.log` and ignored.
 
-A curve key applies from its time until the next curve key for the same direction. A blend uses the key in effect at the animation's time when the blend starts: a `blendOutCurve` late in a reload applies when the reload ends, not when it is cut short.
+**How curves are chosen:**
 
-The curve belongs to the whole switch between animations, so the animations blending in and out stay in step. A switch uses the `blendInCurve` (or `blendCurve`) of an animation blending in, else the `blendOutCurve` (or `blendCurve`) of one blending out, else the default.
+- You can place multiple curve keys along an animation's timeline. Each key stays in effect from its timestamp until the next curve key for that direction.
+- When a blend starts, kNVSE checks the key active at the animation's current timestamp. For example, placing `blendOutCurve` near the end of a reload affects the normal end of the reload, without affecting an early reload cancel.
+- During a transition between two animations, the incoming animation's `blendInCurve` (or `blendCurve`) takes precedence over the outgoing animation's `blendOutCurve` (or `blendCurve`).
 
-```
-0.0: blendCurve: inOutSine
+```text
+0.0: Start
 0.0: blendInCurve: bezier 0.25, 0.1, 0.25, 1
+0.0: blendOutCurve: outQuad
+1.5: blendOutCurve: inOutSine
+2.0: End
 ```
 
 ### blendInCurve
 
-Like [`blendCurve`](#blendcurve), for blends into this animation only. At the same time as a `blendCurve` key, it wins over it.
+Same as [`blendCurve`](#blendcurve), but only applies when blending **into** the animation. If placed at the same timestamp as a `blendCurve` key, `blendInCurve` takes precedence.
+
+```text
+0.0: blendInCurve: outCubic
+```
 
 ### blendOutCurve
 
-Like [`blendCurve`](#blendcurve), for blends out of this animation only. At the same time as a `blendCurve` key, it wins over it.
+Same as [`blendCurve`](#blendcurve), but only applies when blending **out of** the animation. If placed at the same timestamp as a `blendCurve` key, `blendOutCurve` takes precedence.
 
-```
-0.0: blendOutCurve: outQuad
+```text
+0.0: blendOutCurve: inOutQuad
 ```
 
 ### blendToReloadLoop
 
-`blendToReloadLoop` in a reload start animation (the `ReloadWStart` to `ReloadZStart` groups of looping reloads) keeps the game from cutting to the aim animation between the reload start and the reload loop, so the start blends into the loop. For the player, a first person reload start with the key also covers the third person animation.
+Place `blendToReloadLoop` in a looping reload's start animation (`ReloadWStart` through `ReloadZStart`) to prevent the engine from briefly cutting back to the aim pose between the start animation and the reload loop. For the player in 1st person, placing this key in the 1st-person reload start covers the 3rd-person skeleton as well.
 
-```
+```text
+0.0: Start
 0.0: blendToReloadLoop
+0.6: End
+```
+
+### fDestFrame
+
+Sets the starting timestamp (in seconds) that the animation jumps to the next time the engine blends into it via `BlendFromPose`. Put the target frame time in the text key's **Time** field.
+
+`fDestFrame` is **one-shot**: once consumed by a blend, kNVSE resets its timestamp so subsequent plays start normally. This key is most commonly managed from scripts using [`SetAnimDestFrame`](/kNVSE/reference/commands/#setanimdestframe).
+
+```text
+0.45: fDestFrame
 ```
 
 ## Weapons and ammo
 
 ### allowAttack
 
-`allowAttack` lets the player attack before the animation has ended: once the animation passes the key's time, the player can fire even though it is still playing. Player only; the key applies to the animation of the current view. With several keys, the first one counts.
+Lets the player fire again before the current animation finishes. Once playback passes the `allowAttack` timestamp (while the animation is actively playing, not blending in or out), the player can attack to interrupt the rest of the animation.
 
-```
+Applies to the player only, using the KF for the currently active camera view. If multiple `allowAttack` keys exist in the KF, the first one is used.
+
+```text
 0.0: Start
 0.6: allowAttack
 1.2: End
@@ -129,45 +170,86 @@ Like [`blendCurve`](#blendcurve), for blends out of this animation only. At the 
 
 ### interruptLoop
 
-`interruptLoop` in a player's attack loop animation (`AttackLoop`, `AttackLoopIS`) of an automatic weapon lets the loop be cut short by the next shot instead of having to finish: the loop's shot timer follows the animation's end key time, and once the animation has played for the weapon's shot time the player can fire again or reload. When the clip runs empty, the player goes back to aiming. Player only.
+Place `interruptLoop` in an automatic weapon's `AttackLoop` or `AttackLoopIS` animation (player only) so the loop does not have to play to its end before the next shot or a reload can start:
 
-```
+- Once the animation has played for the weapon's shot interval, the player can fire again or reload immediately.
+- When the magazine reaches 0 rounds, the player returns directly to aiming instead of finishing the loop.
+
+```text
+0.0: Start
 0.0: interruptLoop
+0.4: End
 ```
 
 ### burstFire
 
-`burstFire` in an attack animation fires a shot at every `Hit` key and ejects a casing at every `Eject` key, instead of only at the first of each as the game does. A shot after the last `Eject` key ejects its own casing. No shot is fired once the clip is empty or a reload has started. For the player, only the animation of the current view fires; NPCs fire from their own.
+Place `burstFire` in an attack animation to fire a shot at **every** `Hit` key and eject a casing at **every** `Eject` key, rather than only the first of each.
 
-```
-0.0: burstFire
-0.1: Hit
+- Works for both the player (using the active camera view's KF) and NPCs.
+- Firing stops automatically if the magazine runs empty or a reload starts (unless the player is in god mode).
+- Any additional `Hit` key placed after the last extra `Eject` key ejects its own casing automatically. If the KF has only one `Eject` key total (handled by the engine for the first shot), every subsequent `Hit` key ejects its own casing.
+
+Example of a 3-round burst animation:
+
+```text
+0.00: Start
+0.00: burstFire
+0.10: Hit
 0.15: Eject
-0.2: Hit
+0.20: Hit
 0.25: Eject
-0.3: Hit
+0.30: Hit
 0.35: Eject
+0.60: End
+```
+
+### Hit
+
+In addition to standard attack timing and [`burstFire`](#burstfire), kNVSE reads `Hit` in **automatic weapon attack loops** (`AttackLoop`, `AttackLoopIS`, and their `Up`/`Down` variants) to support **open-bolt weapons**:
+
+- The first shot of a burst is held until the attack loop reaches the `Hit` key.
+- Subsequent shots in the same burst follow at the weapon's normal fire rate.
+- Works for both the player (active camera view) and NPCs.
+
+```text
+0.00: Start
+0.08: Hit
+0.20: End
+```
+
+### Eject
+
+In addition to standard casing ejection and [`burstFire`](#burstfire), kNVSE reads `Eject` in **automatic weapon attack animations** (when `burstFire` is not present) to synchronize shell casing ejection with the animation:
+
+- Instead of ejecting immediately when a shot fires, kNVSE delays casing ejection until the animation reaches the `Eject` key (wrapping around the loop if `Eject` is earlier in the loop than the shot).
+- Works for both the player (active camera view) and NPCs.
+
+```text
+0.00: Start
+0.05: Eject
+0.15: End
 ```
 
 ### loadAmmo
 
-Sets the rounds in the actor's clip at the key's time.
+Loads rounds into the actor's magazine at the key's timestamp. Works for the player and NPCs, and can be used in reload or non-reload animations.
 
-```
+```text
 loadAmmo
 loadAmmo: <rounds>
 ```
 
-- `loadAmmo` fills the clip: to its size, or to the ammo carried if that is less.
-- `loadAmmo: <n>` loads `n` rounds (a whole number above 0), up to that limit.
+- `loadAmmo` (no argument) fills the magazine to capacity, or to the total matching ammo carried if that is lower.
+- `loadAmmo: <n>` adds `n` rounds (a positive whole number), up to magazine capacity and carried ammo.
 
-Rounds in the clip are part of the ammo carried, so the inventory count does not change. Works for the player and NPCs; for the player, only the keys of the view the animation started in act (both views' KFs can have them).
+Rounds loaded into the magazine are part of the actor's carried ammo, so total inventory ammo count does not change. For the player, only the keys from the camera view active when the animation **started** take effect (switching POV mid-reload does not switch key sets).
 
-A reload with a `loadAmmo` key keeps the game from filling the clip at the start of the reload: the clip keeps its rounds until the keys change them. A reload cut short before its `loadAmmo` key leaves the clip as it was.
+**Behavior in reloads:**
 
-In a looping reload (shotguns, lever-action rifles), a round animation that loads rounds by key takes the place of the game's own one-round load. `loadAmmo: 3` makes each shell 3 rounds, for a weapon that uses 3 rounds per shot. NPCs play looping reloads with [`bFixNPCLoopingReloads`](/kNVSE/reference/settings/#bfixnpcloopingreloads).
+- **Standard reloads:** Adding a `loadAmmo` key stops the game from refilling the magazine at the start of the reload. If the reload is cancelled before the `loadAmmo` timestamp, the magazine keeps its previous count.
+- **Looping reloads (shotguns, lever-action rifles):** Placing `loadAmmo` in the shell-insertion loop replaces the game's default 1-round load. For example, `loadAmmo: 3` loads 3 rounds per animation loop. For NPCs, looping reloads require [`bFixNPCLoopingReloads`](/kNVSE/reference/settings/#bfixnpcloopingreloads).
 
-```
+```text
 0.0: Start
 1.1: loadAmmo
 1.6: End
@@ -175,182 +257,251 @@ In a looping reload (shotguns, lever-action rifles), a round animation that load
 
 ### unloadAmmo
 
-Takes rounds out of the actor's clip at the key's time. The rounds stay in the inventory.
+Removes rounds from the actor's magazine at the key's timestamp. The removed rounds remain in the actor's inventory.
 
-```
+```text
 unloadAmmo
 unloadAmmo: <rounds>
 ```
 
-- `unloadAmmo` empties the clip.
-- `unloadAmmo: <n>` takes out `n` rounds.
+- `unloadAmmo` (no argument) empties the magazine to 0.
+- `unloadAmmo: <n>` removes `n` rounds (clamped at 0).
 
-An empty magazine being dropped before the new one goes in:
+Note that `unloadAmmo` by itself does **not** suppress the game's start-of-reload magazine refill. Pair it with [`loadAmmo`](#loadammo) in reload animations.
 
-```
+Example of dropping the old magazine at `0.3s` and inserting the new one at `1.1s`:
+
+```text
+0.0: Start
 0.3: unloadAmmo
 1.1: loadAmmo
+1.6: End
 ```
 
 ### weaponSpace
 
-Tells kNVSE which hand holds the weapon from the key's time until the next `weaponSpace` key, for [`bFixWeaponHandBlend`](/kNVSE/reference/settings/#bfixweaponhandblend). That fix keeps the weapon in the hand that holds it during blends and between sparse keys; normally it measures which hand holds it, and the key overrides the measurement.
+Overrides automatic hand detection for [`bFixWeaponHandBlend`](/kNVSE/reference/settings/#bfixweaponhandblend) from the key's timestamp until the next `weaponSpace` key. Requires both [`bBlendSmoothing`](/kNVSE/reference/settings/#bblendsmoothing) and [`bFixWeaponHandBlend`](/kNVSE/reference/settings/#bfixweaponhandblend).
 
-```
+```text
 weaponSpace: right|left|body|auto|off
 ```
 
 | Value | Meaning |
 | --- | --- |
-| `right` | held by the right hand |
-| `left` | held by the left hand |
-| `body` | held by neither hand: blend it relative to the body |
-| `auto` | measure it (the default, and before the first key) |
-| `off` | this animation's share of the blend uses the game's regular blend |
+| `right` | Weapon is held by the right hand. |
+| `left` | Weapon is held by the left hand. |
+| `body` | Weapon is held by neither hand (blend relative to the body, useful for tosses or hand-offs). |
+| `auto` | Resume automatic hand detection (the default before the first key). |
+| `off` | Opt this animation's share of any blend out of `bFixWeaponHandBlend`. |
 
-```
-0.0: weaponSpace: left
-0.8: weaponSpace: auto
+`right`, `left`, and `body` require the KF to contain left-hand bone tracks; `off` works on any animation.
+
+Example of a reload where the left hand holds the rifle while the right hand works the bolt:
+
+```text
+0.0: Start
+0.2: weaponSpace: left
+0.9: weaponSpace: right
+1.4: End
 ```
 
 ## Scripts and sounds
 
-### Script
+### Script:
 
-`Script: <EditorID>` calls a script (a user-defined function) on the actor playing the animation, at the key's time. The script is found by editor ID; an unknown ID or a form that is not a script is logged and ignored.
+Calls a user-defined function (UDF) script on the actor at the key's timestamp. The colon must immediately follow `Script`.
 
+```text
+0.5: Script: MyReloadCallback
 ```
-0.5: Script: MyReloadFunction
-```
 
-### scriptLine
+The script is looked up by its EditorID. If the EditorID does not exist or is not a script, kNVSE logs an error and ignores the key.
 
-`scriptLine: <code>` compiles the text after the colon as a script and runs it on the actor playing the animation, at the key's time. A line that fails to compile is logged.
+Inside the called script, you can use [`ThisAnim`](/kNVSE/reference/commands/#thisanim) and [`ThisAnimDir`](/kNVSE/reference/commands/#thisanimdir) to get the playing KF's path and folder.
 
-In the code, `%r` starts a new line and `%q` is a double quote, so one key can hold several lines and string arguments. Script variables (`ref r` and the like) don't compile in a `scriptLine` key. Keep the whole key under 260 characters.
+**Player 1st/3rd-person behavior:** Because the player plays both a 1st-person and 3rd-person animation at the same time, keys in the hidden view only fire if the currently visible view's animation has no `Script:` keys of its own. This avoids firing the script twice while letting 1st-person-only or 3rd-person-only KFs still trigger their scripts in either view.
 
-```
+### scriptLine:
+
+Compiles and runs inline NVSE script code on the actor at the key's timestamp. The colon must immediately follow `scriptLine`.
+
+```text
 0.5: scriptLine: ModAV Variable01 1
 0.9: scriptLine: if GetAV Variable01 > 5%r  SetAV Variable01 0%rendif
-1.0: scriptLine: Print %qreloaded%q
+1.0: scriptLine: Print %qReload finished%q
 ```
 
-For the player, both skeletons (first and third person) play each animation from their own KF. A `Script:` or `scriptLine:` key of the view not shown acts only when the shown view's animation has no keys of that kind, so KFs made for one view still work in the other.
+- Use `%r` for a line break and `%q` for a double quote (`"`).
+- Local variable declarations (`ref rActor`, `int iCount`, etc.) cannot be used in `scriptLine:`; call a UDF with [`Script:`](#script) instead if you need local variables.
+- Keep the entire text key under 260 characters.
+- Compile errors are logged to `kNVSE.log`.
+- Uses the same player 1st/3rd-person fallback rule as `Script:` (tracked independently from `Script:`).
 
-### SoundPath
+### SoundPath:
 
-`SoundPath: <path>` plays a sound at the key's time.
+Plays a sound file or a random sound from a folder at the key's timestamp. The colon must immediately follow `SoundPath`.
 
-- `<path>` is relative to `Data\Sound\`, and must be a `.wav` or `.ogg` file: `SoundPath: fx\wpn\pistol\reload.wav`.
-- A path without an extension is a folder: a random file from it plays each time.
-- The sound plays at the actor's position, except in the player's first person animations, where it plays without position. For the player, only the shown view's animation plays sounds.
-
-```
+```text
 0.3: SoundPath: fx\wpn\mymod\magout.wav
 1.0: SoundPath: fx\wpn\mymod\magin
 ```
+
+- Paths are relative to `Data\Sound\`.
+- Specify a `.wav` or `.ogg` file directly, or omit the extension to treat the path as a folder (kNVSE picks a random `.wav` or `.ogg` from that folder when the animation starts).
+- For the player in 1st person, the sound plays in 2D (non-positional); in 3rd person and for NPCs, it plays in 3D at the actor's position. For the player, only the visible camera view plays `SoundPath:` keys.
 
 ## Movement and aim transitions
 
 ### End
 
-kNVSE plays start and stop animations of walks and runs with [`bMovementTransitions`](/kNVSE/reference/settings/#bmovementtransitions), and raise and lower animations of aiming down the sights with [`bAimTransitions`](/kNVSE/reference/settings/#baimtransitions). In these, the game's `End` key decides where the animation hands over:
+When [`bMovementTransitions`](/kNVSE/reference/settings/#bmovementtransitions) or [`bAimTransitions`](/kNVSE/reference/settings/#baimtransitions) plays a `_start` or `_stop` transition KF, the vanilla `End` text key marks the handover point:
 
-- a walk or run start animation goes on to the walk or run at its `End` key;
-- a stop animation blends to the idle at its `End` key;
-- an aim start or stop animation goes on to the aim animation it leads to at its `End` key.
+- A walk/run `_start` animation transitions into the walk/run cycle at `End`.
+- A walk/run `_stop` animation blends into the idle animation at `End`.
+- An aim `_start` or `_stop` animation transitions into the target aim animation at `End`.
 
-While an aim transition plays backwards (aim released or pressed again partway), its sound and script keys are skipped.
+If an aim transition plays backwards (because the player toggled aim partway through), timed kNVSE keys (`SoundPath:`, `Script:`, `scriptLine:`, `loadAmmo`, `unloadAmmo`, `burstFire`) are skipped while playing in reverse.
 
 ### allowFirstPerson
 
-A third person walk or run start or stop animation plays on the player's third person skeleton while in first person only with an `allowFirstPerson` key. Without it, the camera would move by the root motion of an animation the first person arms don't show. Start and stop animations in `_1stperson` folders don't need it. The key is checked when the animation starts.
+Allows a 3rd-person walk/run `_start` or `_stop` animation to play on the player's 3rd-person skeleton while the player is in 1st person.
 
-```
+By default, kNVSE skips 3rd-person movement transitions in 1st person so their root motion does not shift the camera unexpectedly when the 1st-person arms do not animate with them. Transition KFs in `_1stperson` folders do not need this key.
+
+```text
+0.0: Start
 0.0: allowFirstPerson
+0.4: End
 ```
 
 ### allowClampInLocomotion
 
-A movement animation (walk, run, strafe, turn) with the Clamp cycle type normally fails to load as an override. `allowClampInLocomotion` allows it, and the animation is played as a looping one. Start and stop animations (with `_start` or `_stop` in the file name) don't need it.
+Allows a movement override (`Forward` through `TurnRight`) exported with the **Clamp** cycle type to load and play as a looping animation. Normally, kNVSE rejects non-looping movement overrides (except `_start` and `_stop` transitions, which allow Clamp automatically).
 
-```
+```text
+0.0: Start
 0.0: allowClampInLocomotion
+0.8: End
 ```
 
 ### aimPitch
 
-`aimPitch` makes a third person animation aim up and down with the actor's pitch without aim up and aim down variants: the animation's pose of the spine bones is rotated by the pitch, so whatever the animation points forward points where the actor looks. Requires [`bBlendSmoothing`](/kNVSE/reference/settings/#bblendsmoothing). Third person skeletons only; in first person the camera turns.
+Rotates spine bones on a 3rd-person skeleton to follow the actor's vertical aim pitch, so a single animation can aim up and down without separate `Up`/`Down` KFs. Requires [`bBlendSmoothing`](/kNVSE/reference/settings/#bblendsmoothing). Applies to 3rd-person skeletons only (player in 3rd person and NPCs).
 
-```
+```text
 aimPitch
 aimPitch: <bone> <share>, <bone> <share>, ...
 ```
 
-- Without arguments the pitch is split evenly over `Bip01 Spine`, `Bip01 Spine1` and `Bip01 Spine2`.
-- With arguments, each entry is a bone name and its share of the pitch, separated by a space (the share is the last word, so bone names can contain spaces). Up to 16 bones. Shares adding up to less than 1 turn the upper body less than the pitch.
+- Without arguments, kNVSE splits the pitch evenly (`1/3` each) across `Bip01 Spine`, `Bip01 Spine1`, and `Bip01 Spine2`.
+- With arguments, list up to 16 `<bone> <share>` pairs separated by commas. The last space-separated word in each entry is the numeric share, so bone names containing spaces work naturally. Shares summing to less than `1.0` rotate the upper body by a fraction of the actor's pitch.
+- Only the first `aimPitch` key in a KF is read.
+- 3rd-person aim `_start`/`_stop` transitions automatically apply default `aimPitch` unless they define their own `aimPitch` key.
 
-Aim transitions (see [`End`](#end)) behave like `aimPitch` without arguments unless they have their own key.
-
-```
+```text
+0.0: Start
 0.0: aimPitch: Bip01 Spine1 0.5, Bip01 Spine2 0.5
+0.5: End
 ```
 
-### m
+### m:
 
-The game's `m:` keys (`m:L`, `m:R` where a foot is planted) keep two movement animations in step when the game switches between them, if both have the same set of `m:` keys. With [`bBlendSmoothing`](/kNVSE/reference/settings/#bblendsmoothing) this needs [`bFixMovementMorphKeys`](/kNVSE/reference/settings/#bfixmovementmorphkeys), which makes them work as they do in the game.
+Vanilla movement morph keys (such as `m:L` and `m:R` marking left and right foot plants) keep footsteps synchronized when switching between movement animations.
+
+With [`bBlendSmoothing`](/kNVSE/reference/settings/#bblendsmoothing) enabled, [`bFixMovementMorphKeys`](/kNVSE/reference/settings/#bfixmovementmorphkeys) keeps `m:` sync working whenever two looping movement animations contain the same set of `m:` keys, even if they animate different numbers of bones or begin on different `m:` keys.
+
+```text
+0.00: Start
+0.15: m:L
+0.55: m:R
+0.80: End
+```
 
 ## Skeleton nodes
 
 ### spawn
 
-Shows a mesh for part of an animation without editing any mesh or skeleton: a second magazine during a reload, a tool in the hand.
+Temporarily attaches a NIF mesh or a copy of an existing node from the actor's 3D (such as a weapon's `##Clip` magazine) during an animation, without editing weapon NIFs or skeleton files. Works for the player in both 1st and 3rd person; NPCs play the animation without spawning the mesh.
 
-```
+```text
 spawn: <bone>, <mesh>[, <parent>]
 ```
 
-- `<mesh>` is a NIF path under `Data\Meshes` (`Weapons\2HandAutomatic\ServiceRifle.nif`), or the name of a node in the actor's 3D to copy, such as `##Clip` (a weapon's magazine).
-- `<bone>` is a node that kNVSE adds to the skeleton as a child of `<parent>` (default `Weapon`). The KF animates it by name like any other bone, relative to `<parent>`, and the mesh sits at the bone's origin. Without a track for the bone, the mesh sits at the parent's origin. `<bone>` can also be a node the skeleton already has (`Bip01 L Hand`); then nothing is added and the mesh is attached to that node.
+- **`<bone>`:** Name of the node to attach the mesh to.
+  - If the skeleton does not already have a node with this name, kNVSE adds a new bone as a child of `<parent>` (default: `Weapon`). Your KF can animate this bone by name just like any regular skeleton bone, relative to `<parent>`. If the KF has no animation track for `<bone>`, the mesh stays at `<parent>`'s origin.
+  - If the skeleton already has an `NiNode` with this name (such as `Bip01 L Hand`), kNVSE attaches the mesh directly to that existing node.
+- **`<mesh>`:** Either a `.nif` path relative to `Data\Meshes\` (for example, `Weapons\2HandAutomatic\ServiceRifle.nif`) or the exact name of an existing node on the actor's 3D to clone (for example, `##Clip`).
+- **`<parent>`:** Optional parent bone name when creating a new bone. Defaults to `Weapon`.
 
-What is shown follows the animation's time: the latest `spawn` or `despawn` key of the bone at or before it, nothing before the first. Loops and restarts show it again, and it disappears when the animation stops or is interrupted. Player only (first and third person); other actors play the animation without the mesh.
+Visibility follows the animation's playback time: nothing appears before the first `spawn` key, and the latest `spawn` or `despawn` key for that bone at or before the current timestamp decides what is shown. Spawning a new mesh on the same bone replaces the previous one. All spawned meshes are automatically removed when the animation ends or is interrupted, and reappear if the animation loops or restarts.
 
-A bone added by a key changed with [`SetAnimTextKeys`](/kNVSE/reference/commands/#setanimtextkeys) follows its track in the KF only after the next weapon equip; until then it sits at its parent.
+*(Note: If you add a new `spawn` bone at runtime using [`SetAnimTextKeys`](/kNVSE/reference/commands/#setanimtextkeys), the bone's KF track will only begin moving after the player next equips a weapon; until then the mesh sits at its parent's origin.)*
 
-```
+Example of spawning a fresh copy of the weapon's magazine in the left hand during a reload:
+
+```text
+0.0: Start
 0.4: spawn: NewMag, ##Clip, Bip01 L Hand
 1.2: despawn: NewMag
+1.6: End
 ```
 
 ### despawn
 
-`despawn: <bone>` hides the mesh that [`spawn`](#spawn) showed at that bone, from the key's time on.
+Hides the mesh spawned on `<bone>` by [`spawn`](#spawn) from this timestamp onward.
+
+```text
+1.2: despawn: NewMag
+```
 
 ### anchor
 
-For an animation that keys only part of the skeleton and plays beside others (for example a left arm KF played with [`ActivateAnim`](/kNVSE/reference/commands/#activateanim) over the weapon's animations). Such an arm hangs from bones it does not key, and each weapon's stance bends the spine and neck differently, so the same arm keys put the hand somewhere else with every weapon. `anchor` keeps the listed bones' pose in its place relative to a reference bone instead.
+Stabilizes partial-skeleton animations played on top of other animations (for example, a left-arm animation played with [`ActivateAnim`](/kNVSE/reference/commands/#activateanim) over weapon idles). Because different weapons bend the spine and neck differently, a partial left-arm KF that does not key the spine normally shifts position depending on the equipped weapon. `anchor` compensates for that spine/neck movement so the listed bones stay in their authored position relative to a reference bone.
 
-```
+Requires [`bBlendSmoothing`](/kNVSE/reference/settings/#bblendsmoothing). Works for the player (1st and 3rd person) and NPCs.
+
+```text
 anchor: <bone>, <bone>, ...
 ```
 
-List the top bone of each keyed part (for example `Bip01 L Clavicle`); the bones below it follow. Up to 16 bones. The animation is taken to be authored on the skeleton at rest. Requires [`bBlendSmoothing`](/kNVSE/reference/settings/#bblendsmoothing).
+- List the top-most keyed bone of each chain (up to 16 bones), such as `Bip01 L Clavicle`. All child bones below each listed bone follow automatically.
+- Only the first `anchor` key in the KF is read.
+- Author the animation on the skeleton's rest pose.
 
-```
+```text
+0.0: Start
 0.0: anchor: Bip01 L Clavicle
 0.0: anchorTo: Bip01 Spine2
+1.0: End
 ```
 
 ### anchorTo
 
-`anchorTo: <bone>` sets the reference bone for [`anchor`](#anchor): an ancestor of the anchored bones. Default `Bip01 Rotate`, so in first person the camera and the walk and run bob still move the anchored bones, while the stance's spine and neck do not.
+Sets the ancestor reference bone used by [`anchor`](#anchor). Only the first `anchorTo` key in the KF is read, and it has no effect without an `anchor` key.
+
+Defaults to `Bip01 Rotate`, which keeps camera movement and walk/run bob affecting the anchored bones in 1st person while removing stance differences from the spine and neck.
+
+```text
+0.0: anchorTo: Bip01 Spine2
+```
 
 ## Fixes
 
 ### noFix
 
-`noFix` turns off kNVSE's automatic repairs of the KF: the fixes of [`bFixEndKeyTimeShorterThanStopTime`](/kNVSE/reference/settings/#bfixendkeytimeshorterthanstoptime), [`bFixWrongAKeyInRespectEndKeyAnim`](/kNVSE/reference/settings/#bfixwrongakeyinrespectendkeyanim), [`bFixWrongPrnKey`](/kNVSE/reference/settings/#bfixwrongprnkey), [`bFixMissingPrnKey`](/kNVSE/reference/settings/#bfixmissingprnkey), [`bFixWrongAnimName`](/kNVSE/reference/settings/#bfixwronganimname), [`bFixShortGaitBlend`](/kNVSE/reference/settings/#bfixshortgaitblend) and [`bFixBlendSamePriority`](/kNVSE/reference/settings/#bfixblendsamepriority), and the [`noBlendSmoothing`](#noblendsmoothing) key kNVSE adds to some KFs. Use it on a KF that is already the way you want it.
+Opts a KF file out of kNVSE's automatic KF repairs and auto-applied [`noBlendSmoothing`](#noblendsmoothing). Specifically, `noFix` skips:
 
-```
+- [`bFixEndKeyTimeShorterThanStopTime`](/kNVSE/reference/settings/#bfixendkeytimeshorterthanstoptime)
+- [`bFixWrongAKeyInRespectEndKeyAnim`](/kNVSE/reference/settings/#bfixwrongakeyinrespectendkeyanim)
+- [`bFixWrongPrnKey`](/kNVSE/reference/settings/#bfixwrongprnkey)
+- [`bFixMissingPrnKey`](/kNVSE/reference/settings/#bfixmissingprnkey)
+- [`bFixWrongAnimName`](/kNVSE/reference/settings/#bfixwronganimname)
+- [`bFixShortGaitBlend`](/kNVSE/reference/settings/#bfixshortgaitblend)
+- [`bFixBlendSamePriority`](/kNVSE/reference/settings/#bfixblendsamepriority)
+- Automatic `noBlendSmoothing` on vanilla Pip-Boy and B42 KFs
+
+```text
+0.0: Start
 0.0: noFix
+1.0: End
 ```

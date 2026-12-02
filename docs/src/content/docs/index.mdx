@@ -7,25 +7,19 @@ editUrl: false
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-An [xNVSE](https://github.com/xNVSE/NVSE) plugin for custom animations and animation fixes in Fallout New Vegas.
-Download it from [Nexus Mods](https://www.nexusmods.com/newvegas/mods/71336).
+kNVSE is an [xNVSE](https://github.com/xNVSE/NVSE) plugin for Fallout: New Vegas that adds custom animation support and fixes several animation bugs in the game engine. Download releases from [Nexus Mods](https://www.nexusmods.com/newvegas/mods/71336).
 
 <CardGrid>
-	<LinkCard title="Installation" description="Requirements, install, logs." href="/kNVSE/getting-started/installation/" />
-	<LinkCard title="Animation overrides" description="Giving weapons and actors their own animations." href="/kNVSE/reference/animation-overrides/" />
-	<LinkCard title="Text keys" description="Keys kNVSE reads in KF files." href="/kNVSE/reference/text-keys/" />
-	<LinkCard title="Script commands" description="Commands for playing and controlling animations." href="/kNVSE/reference/commands/" />
-	<LinkCard title="Settings" description="Every kNVSE.ini setting." href="/kNVSE/reference/settings/" />
+	<LinkCard title="Installation" description="Requirements, installation steps, and log files." href="/kNVSE/getting-started/installation/" />
+	<LinkCard title="Animation overrides" description="Assigning custom KF animations to weapons, actors, races, and plugins." href="/kNVSE/reference/animation-overrides/" />
+	<LinkCard title="Text keys" description="Custom and extended KF text keys supported by kNVSE." href="/kNVSE/reference/text-keys/" />
+	<LinkCard title="Script commands" description="NVSE commands for playing, blending, and querying animations." href="/kNVSE/reference/commands/" />
+	<LinkCard title="Settings" description="Reference for all kNVSE.ini options and in-game menu settings." href="/kNVSE/reference/settings/" />
 </CardGrid>
 
-## What it does
+## Overview
 
-- **Custom animations:** weapons, actors, races or every actor get their own animations, beyond the game's one
-  animation per anim group. Mods ship them as KF files in `Data\Meshes\AnimGroupOverride` or register them from scripts,
-  optionally with conditions.
-- **Animation fixes:** smoother blends, the left hand staying on two-handed weapons, walks that stay in step, looping
-  reload fixes, and more. Most can be switched off in the settings.
-- **For animators and script authors:** text keys for blend curves, start and stop animations, ammo loading, burst fire
-  and script calls, and script commands to play and control animations.
-- **In-game menu:** *Settings > kNVSE* in the main or pause menu, for settings and for choosing which animation
-  mods animate each weapon and actor, in which order.
+- **Custom animation overrides:** Assign custom KF animations to individual weapons, actors, races, plugins, or all actors without replacing shared vanilla files. Overrides can be configured with folders and JSON files in `Data\Meshes\AnimGroupOverride` or registered from NVSE scripts, with support for random or ordered variants and script conditions.
+- **Animation fixes:** Smooths abrupt animation transitions, keeps hands aligned on weapons during blends, keeps walk and run cycles in step, fixes looping reload bugs, and resolves common KF export issues. Most fixes can be turned on or off individually in the settings.
+- **Animator and scripter tools:** Adds KF text keys for blend curves, movement and aim transitions, timed ammo loading, burst fire, temporary meshes, bone anchoring, and script callbacks, along with NVSE commands to play and control animations directly.
+- **In-game configuration menu:** Open *Settings > kNVSE* in the main or pause menu to adjust settings, toggle individual animation files, and set priority order when multiple animation mods target the same weapon or actor.
