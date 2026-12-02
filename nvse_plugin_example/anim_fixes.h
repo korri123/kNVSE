@@ -16,6 +16,8 @@ namespace AnimFixes
     void FixWrongPrnKey(BSAnimGroupSequence* anim);
     void FixMissingPrnKey(BSAnimGroupSequence* anim, const char* filePath);
     void AddNoBlendSmoothingKeys(BSAnimGroupSequence* anim);
+    // Raises the blend keys of a walk or run that are below the game's default blend; runs before the keys are parsed.
+    void FixShortGaitBlend(BSAnimGroupSequence* anim, const char* filePath);
 
     void ApplyHooks();
 }

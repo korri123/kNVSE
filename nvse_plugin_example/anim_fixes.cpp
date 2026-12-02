@@ -7,6 +7,7 @@
 #include "hooks.h"
 #include "SafeWrite.h"
 #include "utility.h"
+#include "transition_anims.h"
 
 void LogAnimError(const BSAnimGroupSequence* anim, const std::string& msg)
 {
@@ -26,58 +27,98 @@ bool HasNoFixTextKey(const BSAnimGroupSequence* anim)
 	return false;
 }
 
+// Time of the last key of a transform interpolator's tracks, or -NI_INFINITY when it has no keys
+static float GetLastKeyTime(NiTransformInterpolator* interpolator)
+{
+	float lastTime = -NI_INFINITY;
+	unsigned int numKeys;
+	NiAnimationKey::KeyType keyType;
+	unsigned char keySize;
+
+	if (auto* posData = interpolator->GetPosData(numKeys, keyType, keySize); numKeys)
+		lastTime = (std::max)(lastTime, posData->GetKeyAt(numKeys - 1, keySize)->m_fTime);
+
+	if (auto* rotData = interpolator->GetRotData(numKeys, keyType, keySize); numKeys)
+	{
+		if (keyType == NiAnimationKey::EULERKEY)
+		{
+			// an Euler key's own time is never set; its three float tracks hold the timing
+			const auto* euler = static_cast<NiEulerRotKey*>(rotData->GetKeyAt(0, keySize));
+			for (unsigned int i = 0; i < 3; ++i)
+			{
+				if (euler->m_uiNumKeys[i])
+					lastTime = (std::max)(lastTime, euler->m_apkKeys[i]->GetKeyAt(euler->m_uiNumKeys[i] - 1, euler->m_ucSizes[i])->m_fTime);
+			}
+		}
+		else
+			lastTime = (std::max)(lastTime, rotData->GetKeyAt(numKeys - 1, keySize)->m_fTime);
+	}
+
+	if (auto* scaleData = interpolator->GetScaleData(numKeys, keyType, keySize); numKeys)
+		lastTime = (std::max)(lastTime, scaleData->GetKeyAt(numKeys - 1, keySize)->m_fTime);
+
+	return lastTime;
+}
+
 void AnimFixes::FixInconsistentEndTime(BSAnimGroupSequence* anim)
 {
 	if (!g_pluginSettings.fixEndKeyTimeShorterThanStopTime || HasNoFixTextKey(anim))
 		return;
-	const auto endKeyTime = anim->m_fEndKeyTime;
-	const static auto sEnd = NiFixedString("end");
-	if (auto* endKey = anim->m_spTextKeys->FindFirstByName(sEnd))
-	{
-		endKey->m_fTime = endKeyTime;
-	}
-#ifdef _DEBUG
-	const auto tags = anim->GetIDTags();
-	auto idx = 0;
-#endif
+
+	float dataEndTime = -NI_INFINITY;
+	bool dataRangeKnown = true;
 	for (const auto& block : anim->GetControlledBlocks())
 	{
-#ifdef _DEBUG
-		auto& tag = tags[idx++];
-#endif
-		NiTransformInterpolator* interpolator = static_cast<NiTransformInterpolator*>(block.m_spInterpolator.data);
-		if (interpolator && IS_TYPE(interpolator, NiTransformInterpolator))
+		NiInterpolator* interpolator = block.m_spInterpolator.data;
+		if (!interpolator)
+			continue;
+		if (!IS_TYPE(interpolator, NiTransformInterpolator))
 		{
-			unsigned int numKeys;
-			NiAnimationKey::KeyType keyType;
-			unsigned char keySize;
+			dataRangeKnown = false; // e.g. B-spline interpolators: no key array to read the range from
+			continue;
+		}
+		dataEndTime = (std::max)(dataEndTime, GetLastKeyTime(static_cast<NiTransformInterpolator*>(interpolator)));
+	}
 
-			// PosData
-			auto* posData = interpolator->GetPosData(numKeys, keyType, keySize);
-			if (numKeys)
-			{
-				auto* key = posData->GetKeyAt(numKeys - 1, keySize);
-				if (key->m_fTime < endKeyTime)
-					key->m_fTime = endKeyTime;
-			}
+	// A broken export stop time past the last key of every track: end the sequence where its data ends instead of
+	// stretching the data out to the stop time. Text keys in between are pulled back so that they still fire.
+	if (dataRangeKnown && dataEndTime > anim->m_fBeginKeyTime && dataEndTime < anim->m_fEndKeyTime)
+	{
+		LogAnimError(anim, FormatString("Stop time %.4f is past the last animation key at %.4f, ending the animation there",
+			anim->m_fEndKeyTime, dataEndTime));
+		for (auto& textKey : anim->m_spTextKeys->GetKeys())
+		{
+			if (textKey.m_fTime > dataEndTime && textKey.m_fTime <= anim->m_fEndKeyTime)
+				textKey.m_fTime = dataEndTime;
+		}
+		anim->m_fEndKeyTime = dataEndTime;
+	}
 
-			// RotData
-			auto* rotData = interpolator->GetRotData(numKeys, keyType, keySize);
-			if (numKeys)
-			{
-				auto* key = rotData->GetKeyAt(numKeys - 1, keySize);
-				if (key->m_fTime < endKeyTime)
-					key->m_fTime = endKeyTime;
-			}
+	// The engine's position and rotation key searches read past the key array for times after a track's last key
+	// (float keys, including Euler rotation tracks, clamp), so tracks that still end early are extended to the end.
+	const auto endKeyTime = anim->m_fEndKeyTime;
+	for (const auto& block : anim->GetControlledBlocks())
+	{
+		NiInterpolator* interpolator = block.m_spInterpolator.data;
+		if (!interpolator || !IS_TYPE(interpolator, NiTransformInterpolator))
+			continue;
+		auto* transformInterpolator = static_cast<NiTransformInterpolator*>(interpolator);
+		unsigned int numKeys;
+		NiAnimationKey::KeyType keyType;
+		unsigned char keySize;
 
-			// ScaleData
-			auto* scaleData = interpolator->GetScaleData(numKeys, keyType, keySize);
-			if (numKeys)
-			{
-				auto* key = scaleData->GetKeyAt(numKeys - 1, keySize);
-				if (key->m_fTime < endKeyTime)
-					key->m_fTime = endKeyTime;
-			}
+		if (auto* posData = transformInterpolator->GetPosData(numKeys, keyType, keySize); numKeys)
+		{
+			auto* key = posData->GetKeyAt(numKeys - 1, keySize);
+			if (key->m_fTime < endKeyTime)
+				key->m_fTime = endKeyTime;
+		}
+
+		if (auto* rotData = transformInterpolator->GetRotData(numKeys, keyType, keySize); numKeys && keyType != NiAnimationKey::EULERKEY)
+		{
+			auto* key = rotData->GetKeyAt(numKeys - 1, keySize);
+			if (key->m_fTime < endKeyTime)
+				key->m_fTime = endKeyTime;
 		}
 	}
 }
@@ -156,7 +197,8 @@ bool HasRespectEndKey(BSAnimGroupSequence* anim)
 
 void AnimFixes::FixWrongAKeyInRespectEndKey(AnimData* animData, BSAnimGroupSequence* anim)
 {
-	if (!g_pluginSettings.fixWrongAKeyInRespectEndKeyAnim || animData != g_thePlayer->firstPersonAnimData || !anim->animGroup || HasNoFixTextKey(anim))
+	auto* player = PlayerCharacter::GetSingleton();
+	if (!g_pluginSettings.fixWrongAKeyInRespectEndKeyAnim || animData != player->firstPersonAnimData || !anim->animGroup || HasNoFixTextKey(anim))
 		return;
 	auto fullGroupId = anim->animGroup->groupID;
 	if (anim->animGroup->IsAttackIS())
@@ -177,7 +219,7 @@ void AnimFixes::FixWrongAKeyInRespectEndKey(AnimData* animData, BSAnimGroupSeque
 	if (nextAttack == kAnimGroup_Invalid || nextAttack == groupId)
 		return;
 	// check if this is intentional by looking up the 3rd person version of this anim and checking if it also has it
-	const auto* anim3rd = GetAnimByGroupID(g_thePlayer->baseProcess->animData, groupId);
+	const auto* anim3rd = GetAnimByGroupID(player->baseProcess->animData, groupId);
 	if (anim3rd && anim3rd->m_spTextKeys->FindFirstByName(nextAttackKey->m_kText))
 		return;
 	const auto aChar = GetACharForAnimGroup(groupId);
@@ -298,7 +340,7 @@ void AnimFixes::AddNoBlendSmoothingKeys(BSAnimGroupSequence* anim)
 
 	static std::array exactPaths = {
 		NiFixedString(R"(characters\_1stperson\locomotion\male\pipboy.kf)"),
-		NiFixedString(R"(characters\_1stperson\locomotion\female\pipboyfemale.kf))")
+		NiFixedString(R"(characters\_1stperson\locomotion\female\pipboyfemale.kf)")
 	};
 	for (const auto& path : exactPaths)
 	{
@@ -319,6 +361,65 @@ void AnimFixes::AddNoBlendSmoothingKeys(BSAnimGroupSequence* anim)
 			anim->m_spTextKeys->SetOrAddKey(key, 0.0f);
 			return;
 		}
+	}
+}
+
+void AnimFixes::FixShortGaitBlend(BSAnimGroupSequence* anim, const char* filePath)
+{
+	if (!g_pluginSettings.fixShortGaitBlend || HasNoFixTextKey(anim))
+		return;
+	// The anim group is not loaded yet; KFModel::InitSequence cuts the name at its first '_' before loading it.
+	const auto groupId = SimpleGroupNameToId(anim->m_kName.Str());
+	// Start and stop animations define their own blends into and out of the walk.
+	if (groupId == kAnimGroup_Invalid || !TransitionAnims::IsGait(groupId) ||
+		TransitionAnims::GetPathKind(filePath, groupId) != TransitionKind::None)
+		return;
+	// Gait animations with a blend shorter than kMinFrames get raised to the game's default blend (fAnimationDefaultBlend,
+	// 0.2 s). The vanilla walks and runs meet or exceed it, but very short blends such as 3 frames make the weapon snap
+	// into the run.
+	constexpr int kMinFrames = 6;
+	// BSAnimGroupSequence::InitAnimGroup (0x5F3A20) reads each text key line: the prefix is matched case-insensitively,
+	// then atoi skips at most one space. A value of 0 means no blend key (the default blend).
+	constexpr std::array<std::string_view, 3> blendPrefixes = { "BlendIn:", "BlendOut:", "Blend:" };
+	for (auto& key : anim->m_spTextKeys->GetKeys())
+	{
+		const std::string_view text(key.m_kText.CStr());
+		std::string fixed;
+		bool changed = false;
+		for (size_t lineStart = 0; lineStart < text.size();)
+		{
+			size_t lineEnd = text.find('\n', lineStart);
+			lineEnd = lineEnd == std::string_view::npos ? text.size() : lineEnd + 1;
+			const auto line = text.substr(lineStart, lineEnd - lineStart);
+			lineStart = lineEnd;
+			const auto prefix = ra::find_if(blendPrefixes, [&](std::string_view p) { return sv::starts_with_ci(line, p); });
+			if (prefix == blendPrefixes.end())
+			{
+				fixed += line;
+				continue;
+			}
+			size_t numberStart = prefix->size();
+			if (numberStart < line.size() && line[numberStart] == ' ')
+				++numberStart;
+			const size_t numberEnd = (std::min)(line.find_first_not_of("0123456789", numberStart), line.size());
+			int frames = 0;
+			for (const char c : line.substr(numberStart, numberEnd - numberStart))
+				frames = (std::min)(frames * 10 + (c - '0'), kMinFrames);
+			if (frames == 0 || frames >= kMinFrames)
+			{
+				fixed += line;
+				continue;
+			}
+			const auto oldBlend = line.substr(0, numberEnd);
+			const auto newBlend = std::string(line.substr(0, numberStart)) + std::to_string(kMinFrames);
+			LogAnimError(filePath, FormatString("Walk or run blends over too few frames, text key %.*s changed to %s",
+				static_cast<int>(oldBlend.size()), oldBlend.data(), newBlend.c_str()));
+			fixed += newBlend;
+			fixed += line.substr(numberEnd);
+			changed = true;
+		}
+		if (changed)
+			key.m_kText = fixed.c_str();
 	}
 }
 

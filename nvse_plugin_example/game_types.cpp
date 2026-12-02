@@ -8,6 +8,8 @@
 #include <span>
 
 #include "hooks.h"
+#include "string_view_util.h"
+#include "utility.h"
 
 bool AnimSequenceBase::Contains(BSAnimGroupSequence* anim)
 {
@@ -129,7 +131,7 @@ NiControllerSequence::InterpArrayItem* NiControllerSequence::GetControlledBlock(
 
 BSAnimGroupSequence* BSAnimGroupSequence::Get3rdPersonCounterpart() const
 {
-	auto* animData = g_thePlayer->baseProcess->GetAnimData();
+	auto* animData = PlayerCharacter::GetSingleton()->baseProcess->GetAnimData();
 	return GetAnimByFullGroupID(animData, this->animGroup->groupID);
 }
 
@@ -215,6 +217,22 @@ ScopedList<char> FileFinder::FindFiles(const char* path, const char* renameDirec
 	if (!result)
 		return {};
 	return std::move(*result);
+}
+
+bool FileFinder::Exists(const char* dataPath, ARCHIVE_TYPE archiveType)
+{
+	constexpr UInt8 kSkipCwdAndPaths = 0x2 | 0x4; // LOOKIN_FLAGS: SKIP_CWD | SKIP_PATHS
+	return CdeclCall<BOOL>(0x456A20, dataPath, static_cast<char*>(nullptr), kSkipCwdAndPaths, archiveType);
+}
+
+std::string NormalizeMeshPath(std::string_view path)
+{
+	std::string result(path);
+	std::ranges::replace(result, '/', '\\');
+	for (const std::string_view prefix : { "data\\", "meshes\\" })
+		if (sv::starts_with_ci(result, prefix))
+			result.erase(0, prefix.size());
+	return ToLower(std::move(result));
 }
 
 AnimGroupInfo* GetGroupInfo(AnimGroupID groupId)
@@ -457,35 +475,41 @@ bool TESForm::IsTypeActor()
 	return IS_ID(this, Character) || IS_ID(this, Creature);
 }
 
+// Replaces %r / %R with a line break (\r\n, since the compiler needs both to split lines) and %q / %Q with a quote.
+// %% is left as is.
 void FormatScriptText(std::string& str)
 {
-	UInt32 pos = 0;
-
-	while (((pos = str.find('%', pos)) != -1) && pos < str.length() - 1)
+	std::string formatted;
+	formatted.reserve(str.size());
+	for (size_t i = 0; i < str.size(); ++i)
 	{
-		char toInsert = 0;
-		switch (str[pos + 1])
+		if (str[i] != '%' || i + 1 == str.size())
 		{
-		case '%':
-			pos += 2;
+			formatted += str[i];
 			continue;
+		}
+		switch (str[i + 1])
+		{
 		case 'r':
 		case 'R':
-			toInsert = '\n';
+			formatted += "\r\n";
+			++i;
 			break;
 		case 'q':
 		case 'Q':
-			toInsert = '"';
+			formatted += '"';
+			++i;
+			break;
+		case '%':
+			formatted += "%%";
+			++i;
 			break;
 		default:
-			pos += 1;
-			continue;
+			formatted += '%';
+			break;
 		}
-
-		str.insert(pos, 1, toInsert); // insert char at current pos
-		str.erase(pos + 1, 2);		  // erase format specifier
-		pos += 1;
 	}
+	str = std::move(formatted);
 }
 
 UInt32* g_weaponTypeToAnim = reinterpret_cast<UInt32*>(0x118A838);
@@ -497,7 +521,8 @@ UInt16 GetActorRealAnimGroup(Actor* actor, UInt8 groupID)
 		animHandType = g_weaponTypeToAnim[form->eWeaponType];
 	else if (actor->baseProcess->isWeaponOut)
 		animHandType = 1; // arms
-	auto moveFlags = actor->actorMover->GetMovementFlags();
+	// Can be null: v37 crashed here polling low-process NPCs the player had left behind.
+	const auto moveFlags = actor->actorMover ? actor->actorMover->GetMovementFlags() : 0;
 	UInt8 moveType = 0;
 	if ((moveFlags & 0x800) != 0)
 		moveType = kAnimMoveType_Swimming;
@@ -582,7 +607,7 @@ bool AnimGroup::FallbacksTo(AnimData* animData, FullAnimGroupID sourceGroupId, F
 	const bool isWeaponSequence = sequenceType >= kSequence_Weapon && sequenceType <= kSequence_WeaponDown;
 
 	// Check for player-specific weapon animations
-	if (animData == g_thePlayer->firstPersonAnimData &&
+	if (animData == PlayerCharacter::GetSingleton()->firstPersonAnimData &&
 		(sourceGroupId & 0x7000) != 0 &&
 		(isWeaponSequence && FallbacksTo(animData, sourceGroupId & ~0xF000, destGroupId)))
 		return true;

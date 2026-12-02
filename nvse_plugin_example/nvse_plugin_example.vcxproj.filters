@@ -66,8 +66,18 @@
       <Filter>nvse</Filter>
     </ClCompile>
     <ClCompile Include="hooks.cpp" />
+    <ClCompile Include="settings.cpp" />
+    <ClCompile Include="override_prefs.cpp" />
+    <ClCompile Include="menu_engine.cpp" />
+    <ClCompile Include="knvse_menu.cpp" />
+    <ClCompile Include="menu_settings_page.cpp" />
+    <ClCompile Include="menu_animations_page.cpp" />
     <ClCompile Include="commands_animation.cpp" />
     <ClCompile Include="file_animations.cpp" />
+    <ClCompile Include="fire_direction.cpp" />
+    <ClCompile Include="anim_overrides.cpp" />
+    <ClCompile Include="actor_overrides.cpp" />
+    <ClCompile Include="kf_loader.cpp" />
     <ClCompile Include="utility_knvse.cpp" />
     <ClCompile Include="game_types.cpp" />
     <ClCompile Include="LambdaVariableContext.cpp" />
@@ -80,12 +90,41 @@
     <ClCompile Include="decompiled\AnimDataHooks.cpp" />
     <ClCompile Include="knvse_events.cpp" />
     <ClCompile Include="blend_fixes.cpp" />
+    <ClCompile Include="accum_blend_fix.cpp" />
     <ClCompile Include="additive_anims.cpp" />
+    <ClCompile Include="aim_pitch.cpp" />
+    <ClCompile Include="aim_transitions.cpp" />
+    <ClCompile Include="ammo_keys.cpp" />
+    <ClCompile Include="weapon_fire.cpp" />
+    <ClCompile Include="burst_fire.cpp" />
+    <ClCompile Include="text_keys.cpp" />
+    <ClCompile Include="anchor.cpp" />
+    <ClCompile Include="bone_evaluation.cpp" />
+    <ClCompile Include="transition_anims.cpp" />
+    <ClCompile Include="spawn_keys.cpp" />
+    <ClCompile Include="text_key_arguments.cpp" />
+    <ClCompile Include="blend_curves.cpp" />
+    <ClCompile Include="ease.cpp" />
+    <ClCompile Include="skeleton_nodes.cpp" />
+    <ClCompile Include="up_down_variant_fix.cpp" />
+    <ClCompile Include="anim_switch.cpp" />
     <ClCompile Include="blend_smoothing.cpp" />
+    <ClCompile Include="blend_transitions.cpp" />
     <ClCompile Include="lib\memory_pool\MemoryPool.cpp" />
     <ClCompile Include="movement_blend_fixes.cpp" />
+    <ClCompile Include="movement_transitions.cpp" />
+    <ClCompile Include="npc_looping_reload_fix.cpp" />
+    <ClCompile Include="pose_blend_fixes.cpp" />
+    <ClCompile Include="reload_kinds.cpp" />
+    <ClCompile Include="respect_end_key.cpp" />
+    <ClCompile Include="weapon_parent_switch.cpp" />
     <ClCompile Include="gamebryo\NiStream.cpp" />
     <ClCompile Include="sequence_extradata.cpp" />
+    <ClCompile Include="weapon_hand_blend.cpp" />
+    <ClCompile Include="debug_tools.cpp" />
+    <ClCompile Include="debug_capture.cpp" />
+    <ClCompile Include="debug_input.cpp" />
+    <ClCompile Include="debug_window.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\nvse\nvse\GameAPI.h">
@@ -146,12 +185,21 @@
       <Filter>nvse</Filter>
     </ClInclude>
     <ClInclude Include="hooks.h" />
+    <ClInclude Include="settings.h" />
+    <ClInclude Include="override_prefs.h" />
+    <ClInclude Include="menu_engine.h" />
+    <ClInclude Include="knvse_menu.h" />
+    <ClInclude Include="menu_page.h" />
     <ClInclude Include="commands_animation.h" />
     <ClInclude Include="..\nvse\nvse\GameProcess.h">
       <Filter>nvse</Filter>
     </ClInclude>
     <ClInclude Include="utility.h" />
     <ClInclude Include="file_animations.h" />
+    <ClInclude Include="fire_direction.h" />
+    <ClInclude Include="anim_overrides.h" />
+    <ClInclude Include="actor_overrides.h" />
+    <ClInclude Include="kf_loader.h" />
     <ClInclude Include="game_types.h" />
     <ClInclude Include="MemoizedMap.h" />
     <ClInclude Include="stack_allocator.h" />
@@ -183,13 +231,42 @@
     <ClInclude Include="lib\json\json.h" />
     <ClInclude Include="blend_fixes.h" />
     <ClInclude Include="string_view_util.h" />
+    <ClInclude Include="accum_blend_fix.h" />
     <ClInclude Include="additive_anims.h" />
+    <ClInclude Include="aim_pitch.h" />
+    <ClInclude Include="aim_transitions.h" />
+    <ClInclude Include="ammo_keys.h" />
+    <ClInclude Include="weapon_fire.h" />
+    <ClInclude Include="burst_fire.h" />
+    <ClInclude Include="text_keys.h" />
+    <ClInclude Include="timed_execution.h" />
+    <ClInclude Include="reload_state.h" />
+    <ClInclude Include="reload_kinds.h" />
+    <ClInclude Include="anchor.h" />
+    <ClInclude Include="bone_evaluation.h" />
+    <ClInclude Include="transform_math.h" />
+    <ClInclude Include="transition_anims.h" />
+    <ClInclude Include="spawn_keys.h" />
+    <ClInclude Include="text_key_arguments.h" />
+    <ClInclude Include="blend_curves.h" />
+    <ClInclude Include="ease.h" />
+    <ClInclude Include="skeleton_nodes.h" />
+    <ClInclude Include="up_down_variant_fix.h" />
+    <ClInclude Include="anim_switch.h" />
     <ClInclude Include="blend_smoothing.h" />
+    <ClInclude Include="blend_transitions.h" />
     <ClInclude Include="containers.h" />
     <ClInclude Include="lib\memory_pool\MemoryPool.h" />
     <ClInclude Include="movement_blend_fixes.h" />
+    <ClInclude Include="movement_transitions.h" />
+    <ClInclude Include="npc_looping_reload_fix.h" />
+    <ClInclude Include="pose_blend_fixes.h" />
+    <ClInclude Include="respect_end_key.h" />
+    <ClInclude Include="weapon_parent_switch.h" />
     <ClInclude Include="gamebryo\NiStream.h" />
     <ClInclude Include="sequence_extradata.h" />
+    <ClInclude Include="weapon_hand_blend.h" />
+    <ClInclude Include="debug_tools.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="exports.def" />

@@ -1,17 +1,23 @@
 #include "hooks.h"
 
 #include <GameUI.h>
+#include <shared_mutex>
 #include <span>
 #include <unordered_set>
 
+#include "accum_blend_fix.h"
 #include "additive_anims.h"
+#include "aim_pitch.h"
+#include "aim_transitions.h"
 #include "anim_fixes.h"
+#include "file_animations.h"
+#include "fire_direction.h"
+#include "anim_switch.h"
 #include "GameProcess.h"
 #include "GameObjects.h"
 #include "commands_animation.h"
 #include "SafeWrite.h"
 #include "nitypes.h"
-#include "SimpleINILibrary.h"
 #include "utility.h"
 #include "main.h"
 #include "nihooks.h"
@@ -20,30 +26,33 @@
 #include "jip_fixes.h"
 #include "knvse_events.h"
 #include "movement_blend_fixes.h"
+#include "movement_transitions.h"
+#include "npc_looping_reload_fix.h"
+#include "pose_blend_fixes.h"
+#include "reload_kinds.h"
+#include "respect_end_key.h"
 #include "sequence_extradata.h"
+#include "text_keys.h"
+#include "up_down_variant_fix.h"
+#include "weapon_hand_blend.h"
+#include "weapon_fire.h"
 
 bool g_startedAnimation = false;
 BSAnimGroupSequence* g_lastLoopSequence = nullptr;
-extern bool g_fixHolster;
 
-std::map<std::pair<FullAnimGroupID, AnimData*>, std::deque<BSAnimGroupSequence*>> g_queuedReplaceAnims;
-
-
+// Returns and removes the sequence queued by QueueNextAnim for the group, which plays in place of the group's next animation.
 BSAnimGroupSequence* GetQueuedAnim(AnimData* animData, FullAnimGroupID animGroupId)
 {
-	const auto key = std::make_pair(animGroupId, animData);
-	const auto it = g_queuedReplaceAnims.find(key);
-	if (it != g_queuedReplaceAnims.end())
-	{
-		auto& queue = it->second;
-		if (!queue.empty())
-		{
-			auto* anim = queue.front();
-			queue.pop_front();
-			return anim;
-		}
-	}
-	return nullptr;
+	auto* state = ActorOverrides::Peek(animData);
+	if (!state || state->queued.empty())
+		return nullptr;
+	const auto iter = ra::find(state->queued, animGroupId, &ActorOverrides::Queued::groupId);
+	if (iter == state->queued.end())
+		return nullptr;
+	// The controller manager still holds a reference to the sequence.
+	BSAnimGroupSequence* anim = iter->sequence;
+	state->queued.erase(iter);
+	return anim;
 }
 
 void Apply3rdPersonRespectEndKeyEaseInFix(AnimData* animData, BSAnimGroupSequence* anim3rd);
@@ -66,20 +75,18 @@ BSAnimGroupSequence* __fastcall HandleAnimationChange(AnimData* animData, void*,
 
 	BlendFixes::ApplyMissingUpDownAnims(animData);
 
+	// The set the group resolved to, for pollCondition (Overrides::OnGroupPlayed). Not when a script chose the animation.
+	SavedAnims* resolvedSet = nullptr;
+	bool pollable = true;
 	if (auto* queuedAnim = GetQueuedAnim(animData, animGroupId))
 	{
 		destAnim = queuedAnim;
+		pollable = false;
 		HandleExtraOperations(animData, queuedAnim);
 	}
-	else if (const auto baseResult = GetActorAnimation(animGroupId & 0xFF, animData);
-	         baseResult && baseResult->animBundle->matchBaseGroupId)
+	else if ((resolvedSet = Overrides::FindForGroup(animGroupId, animData)))
 	{
-		if (auto* newAnim = LoadAnimationPath(*baseResult, animData, animGroupId))
-			destAnim = newAnim;
-	}
-	else if (const auto animResult = GetActorAnimation(animGroupId, animData))
-	{
-		if (auto* newAnim = LoadAnimationPath(*animResult, animData, animGroupId))
+		if (auto* newAnim = Overrides::Play(*resolvedSet, animGroupId, animData))
 			destAnim = newAnim;
 	}
 	else if (destAnim)
@@ -97,21 +104,26 @@ BSAnimGroupSequence* __fastcall HandleAnimationChange(AnimData* animData, void*,
 	{
 		destAnim = interceptedAnim;
 		animGroupId = destAnim->animGroup->groupID;
+		pollable = false;
 	}
 	else if (bSkip)
 	{
 		return destAnim;
 	}
+	Overrides::OnGroupPlayed(animData, animGroupId, resolvedSet, pollable);
 
 	if (g_pluginSettings.blendSmoothing && g_pluginSettings.fixSpineBlendBug)
 	{
-		if (BlendFixes::ApplyAimBlendFix(animData, destAnim) == BlendFixes::SKIP)
+		auto* aimTransition = AimTransitions::Switch(animData, destAnim);
+		if (aimTransition || BlendFixes::ApplyAimBlendFix(animData, destAnim) == BlendFixes::SKIP)
 		{
+			// An aim transition plays instead of the requested aim, under that aim's group.
+			auto* played = aimTransition ? aimTransition : destAnim;
+			const UInt16 playedGroupId = aimTransition ? animGroupId : destAnim->animGroup->groupID;
 			if (auto* idle = animData->animSequence[kSequence_Idle]; idle && idle->m_eState == NiControllerSequence::ANIMATING)
-				BlendFixes::FixConflictingPriorities(currentAnim, destAnim, idle);
-			if (destAnim->animGroup)
-				JIPFixes::CallSetAnimGroupEvent(animData, static_cast<AnimGroupID>(destAnim->animGroup->groupID));
-			return destAnim;
+				BlendFixes::FixConflictingPriorities(currentAnim, played, idle);
+			JIPFixes::CallSetAnimGroupEvent(animData, static_cast<AnimGroupID>(playedGroupId));
+			return played;
 		}
 		if (!destAnim && (sequenceType == kSequence_WeaponUp || sequenceType == kSequence_WeaponDown))
 		{
@@ -137,8 +149,12 @@ BSAnimGroupSequence* __fastcall HandleAnimationChange(AnimData* animData, void*,
 
 	if (g_pluginSettings.blendSmoothing && destAnimGroup && destAnimGroup->GetSequenceType() == kSequence_Movement)
 	{
-		JIPFixes::CallSetAnimGroupEvent(animData, static_cast<AnimGroupID>(destAnimGroup->groupID));
-		result = MovementBlendFixes::PlayMovementAnim(animData, destAnim);
+		// JIP's handlers already ran for the group when its start animation began.
+		const bool bContinuesStart = MovementTransitions::ContinuesStart(animData, animGroupId);
+		result = destAnim = MovementTransitions::PlayMovementAnim(animData, destAnim, animGroupId);
+		// Runs after the section's group and sequence are written, like JIP's hook in StartGroup (0x494E19).
+		if (!bContinuesStart)
+			JIPFixes::CallSetAnimGroupEvent(animData, static_cast<AnimGroupID>(destAnimGroup->groupID));
 	}
 	else
 	{
@@ -156,9 +172,10 @@ BSAnimGroupSequence* __fastcall HandleAnimationChange(AnimData* animData, void*,
 
 void Apply3rdPersonRespectEndKeyEaseInFix(AnimData* animData, BSAnimGroupSequence* anim3rd)
 {
-	if (animData != g_thePlayer->baseProcess->animData || g_thePlayer->IsThirdPerson() || !anim3rd || !anim3rd->animGroup)
+	auto* player = PlayerCharacter::GetSingleton();
+	if (animData != player->baseProcess->animData || player->IsThirdPerson() || !anim3rd || !anim3rd->animGroup)
 		return;
-	auto* anim1st = GetAnimByGroupID(g_thePlayer->firstPersonAnimData, anim3rd->animGroup->GetBaseGroupID());
+	auto* anim1st = GetAnimByGroupID(player->firstPersonAnimData, anim3rd->animGroup->GetBaseGroupID());
 	if (!anim1st || !anim1st->animGroup || !anim1st->m_spTextKeys)
 		return;
 	NiTextKeyExtraData* textKeys = anim1st->m_spTextKeys;
@@ -167,18 +184,20 @@ void Apply3rdPersonRespectEndKeyEaseInFix(AnimData* animData, BSAnimGroupSequenc
 	if (textKeys->FindFirstByName("noBlend"))
 		animData->noBlend120 = true;
 	else
-	{
-		Save3rdPersonAnimGroupData(anim3rd);
-		Set3rdPersonAnimTimes(anim3rd, anim1st);
-	}
+		// Applied before StartGroup so the 3rd person sequence blends in with the 1st person blend times.
+		RespectEndKey::Apply(anim3rd, anim1st);
 }
 
 void DecreaseAttackTimer()
 {
 	*static_cast<UInt32*>(_AddressOfReturnAddress()) = 0x941E64;
-	auto* baseProcess = g_thePlayer->baseProcess;
-	const bool isFirstPerson = !g_thePlayer->IsThirdPerson();
-	const auto* animData = g_thePlayer->GetAnimData(isFirstPerson);
+	// Attack was released before the Hit key of an open bolt attack loop: it runs on until its shot
+	if (WeaponFire::ReleasedPlayerAttack())
+		return;
+	auto* player = PlayerCharacter::GetSingleton();
+	auto* baseProcess = player->baseProcess;
+	const bool isFirstPerson = !player->IsThirdPerson();
+	const auto* animData = player->GetAnimData(isFirstPerson);
 	if (!g_lastLoopSequence || g_lastLoopSequence->m_pkOwner != animData->controllerManager)
 		return baseProcess->ResetAttackLoopTimer(false);
 	if (g_startedAnimation)
@@ -188,7 +207,7 @@ void DecreaseAttackTimer()
 		g_startedAnimation = false;
 	}
 	const auto oldTime = baseProcess->time1D4;
-	baseProcess->DecreaseAttackLoopShootTime(g_thePlayer);
+	baseProcess->DecreaseAttackLoopShootTime(player);
 	if (baseProcess->time1D4 >= oldTime)
 	{
 		baseProcess->time1D4 = 0;
@@ -214,6 +233,8 @@ UInt16 __fastcall LoopingReloadFixHook(AnimData* animData, void*, UInt16 groupID
 	{
 		return ThisStdCall<UInt16>(0x495740, animData, groupID, noRecurse);
 	};
+	if (!g_pluginSettings.fixLoopingReloads)
+		return defaultRet();
 	groupID = groupID & 0xFF; // prevent swimming animation if crouched and reloading
 	auto* weaponInfo = animData->actor->baseProcess->GetWeaponInfo();
 	if (!weaponInfo)
@@ -224,13 +245,94 @@ UInt16 __fastcall LoopingReloadFixHook(AnimData* animData, void*, UInt16 groupID
 	return fullGroupId;
 }
 
+// Hook for the next round of a looping reload in Actor::HandlePostAnimationActions (AnimData::PlayAnimGroup).
+// - For the player, GetCurrentAmmoRounds returns one more than usual while the next round's anim starts, because the
+//   player's round is loaded by the queued equip afterwards. NPCs already have theirs loaded (npc_looping_reload_fix.cpp).
+// - The engine records the reload loop action together with the current weapon sequence, then plays the next round's
+//   group, chosen from the current stance. Sneaking or standing up mid-reload selects the other variant (sneak2hrreloadz
+//   vs 2hrreloadz), so the recorded sequence is the one that was cut off and the action is dropped once it fades out.
+//   The action is therefore re-recorded with the sequence that actually plays.
+void __fastcall ReloadLoopNextRoundHook(AnimData* animData, void*, UInt16 groupId, int flags, int queuedState, eAnimSequence sequenceId)
+{
+	auto* actor = GET_CALLER_VAR(Actor*, -0xA0);
+	const auto* recorded = animData->GetCurrentSequence(kSequence_Weapon);
+	const auto isPlayer = actor == PlayerCharacter::GetSingleton();
+	if (isPlayer)
+		g_globals.isInLoopingReloadPlayAnim = true;
+	animData->PlayGroup(groupId, flags, queuedState, sequenceId);
+	if (isPlayer)
+		g_globals.isInLoopingReloadPlayAnim = false;
+	auto* playing = animData->GetCurrentSequence(kSequence_Weapon);
+	if (actor && playing && playing != recorded)
+		actor->SetAnimAction(Decoding::kAnimAction_ReloadLoop, playing);
+}
+
+// The engine chooses the looping or non-looping reload path with TESObjectWEAP::IsReloadLoop (0x4938C0), which looks at
+// the base reload anim only. It plays the mod reload anim when the weapon has an Increase Clip Capacity mod
+// (TESObjectWEAP::GetReloadAnimGroup 0x51E2A0). When the two disagree, the looping path asks for a group that does not
+// exist, or a looping mod anim plays once as a plain reload. These hooks pass the clip mod state to IsReloadLoop.
+namespace ModReloadAnimFix
+{
+	bool HasClipMod(const BaseProcess::WeaponInfo* weaponInfo)
+	{
+		return weaponInfo && weaponInfo->HasModEffect(TESObjectWEAP::kWeaponModEffect_IncreaseClipCapacity);
+	}
+
+	bool IsLoopingReload(const TESObjectWEAP* weapon, bool hasClipMod)
+	{
+		return weapon && weapon->HasLoopingReloadAnim(hasClipMod);
+	}
+
+	// PlayerCharacter::ReloadAlt and Actor::Reload: uses their clip mod argument.
+	bool __fastcall IsReloadLoopClipModArgHook(const TESObjectWEAP* weapon)
+	{
+		return IsLoopingReload(weapon, GET_CALLER_VAR(bool, 0x10));
+	}
+
+	// Animation::Update, when it starts the queued reload group and picks the anim action. Written in WriteDelayedHooks
+	// because Stewie's Tweaks replaces this call in its NVSEPlugin_Load (IsReloadLoopNullCheck, handled by IsLoopingReload).
+	bool __fastcall IsReloadLoopQueuedReloadHook(const TESObjectWEAP* weapon)
+	{
+		const auto* actor = GET_CALLER_VAR(const Actor*, -0x6C);
+		return IsLoopingReload(weapon, HasClipMod(actor->baseProcess->GetWeaponInfo()));
+	}
+
+	// InventoryMenu::DoClick, when reloading after the player picked ammo.
+	bool __fastcall IsReloadLoopPlayerHook(const TESObjectWEAP* weapon)
+	{
+		return IsLoopingReload(weapon, HasClipMod(PlayerCharacter::GetSingleton()->baseProcess->GetWeaponInfo()));
+	}
+
+	// Actor::HandlePostAnimationActions after a round of a looping reload; the engine passes no clip mod there.
+	template <int WeaponInfoOffset>
+	UInt32 __fastcall GetReloadAnimGroupHook(const TESObjectWEAP* weapon, void*, bool)
+	{
+		const auto* weaponInfo = GET_CALLER_VAR(const BaseProcess::WeaponInfo*, WeaponInfoOffset);
+		return ThisStdCall<UInt32>(0x51E2A0, weapon, HasClipMod(weaponInfo));
+	}
+
+	bool g_enabled = false;
+
+	void ApplyHooks()
+	{
+		g_enabled = true;
+		WriteRelCall(0x95D400, IsReloadLoopClipModArgHook);
+		WriteRelCall(0x8A8716, IsReloadLoopClipModArgHook);
+		WriteRelCall(0x78074C, IsReloadLoopPlayerHook);
+		WriteRelCall(0x8BAC17, GetReloadAnimGroupHook<-0x1C>); // NPC ending the loop
+		WriteRelCall(0x8BACF1, GetReloadAnimGroupHook<-0x3C>); // next round
+	}
+
+	void WriteDelayedHooks()
+	{
+		if (g_enabled)
+			WriteRelCall(0x4913C4, IsReloadLoopQueuedReloadHook);
+	}
+}
+
 bool __fastcall IsCustomAnimKey(const char* key)
 {
-	const static auto customKeys = {
-		"noBlend", "respectEndKey", "Script:", "interruptLoop", "burstFire", "respectTextKeys", "SoundPath:",
-		"blendToReloadLoop", "scriptLine:", "allowAttack", "noFix", "allowClampInLocomotion", "noBlendSmoothing"
-	};
-	return ra::any_of(customKeys, _L(const char* key2, StartsWith(key, key2)));
+	return TextKeys::IsKnvseKey(key);
 }
 
 __declspec(naked) void KeyStringCrashFixHook()
@@ -264,7 +366,7 @@ void __fastcall FixBlendMult(BSAnimGroupSequence* anim, void*, float fTime, bool
 	const auto* animData = GET_CALLER_VAR(AnimData*, -0x5C);
 	auto* animBlend = GET_CALLER_VAR_PTR(float*, -0x34);
 	const auto mult = GetAnimMult(animData, static_cast<UInt8>(anim->animGroup->groupID));
-	if (mult > 1.0f)
+	if (g_pluginSettings.fixBlendAnimMultipliers && mult > 1.0f)
 	{
 		*animBlend /= mult;
 	}
@@ -272,33 +374,26 @@ void __fastcall FixBlendMult(BSAnimGroupSequence* anim, void*, float fTime, bool
 	ThisStdCall(0xA328B0, anim, fTime, bUpdateInterpolators);
 }
 
+// Returns the override animation the actor plays next for the group, loaded. Used to answer the engine's lookups of a
+// group in the Animation's map.
 bool LookupCustomAnim(FullAnimGroupID groupId, AnimSequenceBase** base, AnimData* animData)
 {
-	// we do not want non existing 3rd anim data to try to get played as nothing gets played if it can't find it
-	//if (animData == g_thePlayer->firstPersonAnimData)
-	//	animData = g_thePlayer->baseProcess->GetAnimData();
-
-	if (const auto animResult = GetActorAnimation(groupId, animData))
+	if (auto* set = Overrides::Find(groupId, animData))
 	{
-		if (const auto animCtx = LoadCustomAnimation(*animResult->animBundle, groupId, animData))
+		if (const auto loaded = Overrides::LoadNext(*set, groupId, animData))
 		{
-			*base = animCtx->base;
+			*base = loaded.base;
 			return true;
 		}
-	}
-	if (animData->actor == g_thePlayer && animData != g_thePlayer->firstPersonAnimData && groupId != GetActorRealAnimGroup(g_thePlayer, groupId))
-	{
-		// hack to allow pollCondition to work correctly in first person when groupid is decayed
-		GetActorAnimation(groupId, g_thePlayer->firstPersonAnimData);
 	}
 	return false;
 }
 
 BSAnimGroupSequence* GetAnimByFullGroupID(AnimData* animData, UInt16 groupId)
 {
-	if (const auto result = GetActorAnimation(groupId, animData))
-		if (const auto ctx = LoadCustomAnimation(*result->animBundle, groupId, animData))
-			return ctx->anim;
+	if (auto* set = Overrides::Find(groupId, animData))
+		if (const auto loaded = Overrides::LoadNext(*set, groupId, animData))
+			return loaded.sequence;
 	if (auto* base = animData->mapAnimSequenceBase->Lookup(groupId))
 		return base->GetSequenceByIndex(-1);
 	return nullptr;
@@ -351,6 +446,21 @@ bool __fastcall OverrideWithCustomAnimHook(NiTPointerMap<AnimSequenceBase*>* ani
 	return false;
 }
 
+// Animation::GroupLoaded: returns whether the Animation has the group, either as its own or as an override. The engine
+// calls it every frame for every actor (Actor::UpdateAnimation, PickAnimations, ...) and only uses the yes/no answer, so
+// the Animation's own map is checked first and overrides are not loaded here.
+template <int AnimDataOffset>
+bool __fastcall GroupLoadedHook(NiTPointerMap<AnimSequenceBase*>* animMap, void*, UInt16 groupId, AnimSequenceBase** base)
+{
+	auto* parentBasePtr = GetParentBasePtr(_AddressOfReturnAddress());
+	auto* animData = *reinterpret_cast<AnimData**>(parentBasePtr + AnimDataOffset);
+
+	if ((*base = animMap->Lookup(groupId)))
+		return true;
+	auto* set = Overrides::Find(groupId, animData);
+	return set && Overrides::GetNextPath(*set, groupId, animData);
+}
+
 [[msvc::noinline]]
 bool HasAnimBaseDuplicate(AnimSequenceBase* base, const BSAnimGroupSequence* anim)
 {
@@ -381,7 +491,27 @@ void RemoveDuplicateAnimsHook() {
 
 namespace LoopingReloadPauseFix
 {
+	// Names of the sequences with a blendToReloadLoop text key (pooled strings). Added wherever animations start, on any
+	// thread that picks them, and queried in Animation::Update.
 	std::unordered_set<std::string_view> g_reloadStartBlendFixes;
+	std::shared_mutex g_reloadStartBlendFixesMutex;
+
+	void Add(std::string_view sequenceName)
+	{
+		{
+			std::shared_lock lock(g_reloadStartBlendFixesMutex);
+			if (g_reloadStartBlendFixes.contains(sequenceName))
+				return;
+		}
+		std::unique_lock lock(g_reloadStartBlendFixesMutex);
+		g_reloadStartBlendFixes.insert(AddStringToPool(sequenceName));
+	}
+
+	bool Has(std::string_view sequenceName)
+	{
+		std::shared_lock lock(g_reloadStartBlendFixesMutex);
+		return g_reloadStartBlendFixes.contains(sequenceName);
+	}
 
 	bool __fastcall ShouldPlayAimAnim(UInt8* basePointer)
 	{
@@ -394,13 +524,14 @@ namespace LoopingReloadPauseFix
 		const auto defaultCondition = _L(, queuedId == 0xFF);
 		if (!anim || !anim->animGroup)
 			return defaultCondition();
-		if (!g_reloadStartBlendFixes.contains(anim->m_kName.Str()))
+		if (!Has(anim->m_kName.Str()))
 		{
-			if (IsPlayersOtherAnimData(animData) && !g_thePlayer->IsThirdPerson())
+			auto* player = PlayerCharacter::GetSingleton();
+			if (IsPlayersOtherAnimData(animData) && !player->IsThirdPerson())
 			{
 				const auto seqType = GetSequenceType(anim->animGroup->GetBaseGroupID());
-				auto* cur1stPersonAnim = g_thePlayer->firstPersonAnimData->animSequence[seqType];
-				if (cur1stPersonAnim && g_reloadStartBlendFixes.contains(cur1stPersonAnim->m_kName.Str()))
+				auto* cur1stPersonAnim = player->firstPersonAnimData->animSequence[seqType];
+				if (cur1stPersonAnim && Has(cur1stPersonAnim->m_kName.Str()))
 					return newCondition();
 			}
 			return defaultCondition();
@@ -421,16 +552,17 @@ namespace LoopingReloadPauseFix
 			endSequence();
 			return;
 		}
-		if (g_reloadStartBlendFixes.contains(anim->m_kName.Str()))
+		if (Has(anim->m_kName.Str()))
 		{
 			dontEndSequence();
 			return;
 		}
-		if (IsPlayersOtherAnimData(animData) && !g_thePlayer->IsThirdPerson())
+		auto* player = PlayerCharacter::GetSingleton();
+		if (IsPlayersOtherAnimData(animData) && !player->IsThirdPerson())
 		{
 			const auto seqType = anim->animGroup->GetSequenceType();
-			auto* cur1stPersonAnim = g_thePlayer->firstPersonAnimData->animSequence[seqType];
-			if (cur1stPersonAnim && g_reloadStartBlendFixes.contains(cur1stPersonAnim->m_kName.Str()))
+			auto* cur1stPersonAnim = player->firstPersonAnimData->animSequence[seqType];
+			if (cur1stPersonAnim && Has(cur1stPersonAnim->m_kName.Str()))
 			{
 				dontEndSequence();
 				return;
@@ -440,37 +572,17 @@ namespace LoopingReloadPauseFix
 	}
 }
 
-BSAnimGroupSequence* Find1stPersonRespectEndKeyAnim(AnimData* animData, BSAnimGroupSequence* anim3rd)
-{
-	if (animData != g_thePlayer->baseProcess->animData || !anim3rd || !anim3rd->animGroup)
-		return nullptr;
-	const auto iter = ra::find_if(g_timeTrackedAnims, [&](const auto& pair)
-	{
-		return pair.second->respectEndKeyData.anim3rdCounterpart == anim3rd;
-	});
-	if (iter != g_timeTrackedAnims.end())
-	{
-		const auto& animTime = *iter->second;
-		const auto& respectEndKeyData = animTime.respectEndKeyData;
-		if (!animTime.respectEndKey || respectEndKeyData.povState != POVSwitchState::POV1st || animTime.actorId != g_thePlayer->refID)
-			return nullptr;
-		auto* anim = iter->first;
-		if (anim)
-			return anim;
-	}
-	return nullptr;
-}
-
 bool IsReadyForAnim()
 {
+	auto* player = PlayerCharacter::GetSingleton();
 	UInt8 opcode = *reinterpret_cast<UInt8*>(0x9420E4);
 	if (opcode == 0xE8)
 	{
 		// tweaks hooks here
 		const auto addr = *reinterpret_cast<UInt32*>(0x9420E4 + 1);
-		return ThisStdCall<bool>(addr, g_thePlayer->baseProcess);
+		return ThisStdCall<bool>(addr, player->baseProcess);
 	}
-	return g_thePlayer->baseProcess->IsReadyForAnim();
+	return player->baseProcess->IsReadyForAnim();
 }
 
 namespace AllowAttackKey
@@ -487,10 +599,11 @@ namespace AllowAttackKey
 	bool HasAllowAttackKeyPassed()
 	{
 		
-		const auto isFirstPerson = !g_thePlayer->IsThirdPerson();
+		auto* player = PlayerCharacter::GetSingleton();
+		const auto isFirstPerson = !player->IsThirdPerson();
 		const auto iter = ra::find_if(g_timeTrackedAnims, [&](const auto& p)
 		{
-			return p.second->allowAttack && p.second->actorId == g_thePlayer->refID && p.second->firstPerson == isFirstPerson;
+			return p.second->allowAttack && p.second->actorId == player->refID && p.second->firstPerson == isFirstPerson;
 		});
 
 		if (iter == g_timeTrackedAnims.end())
@@ -507,12 +620,13 @@ namespace AllowAttackKey
 
 	bool HasInterruptLoopPassed()
 	{
-		const auto* animData = g_thePlayer->GetAnimData();
+		auto* player = PlayerCharacter::GetSingleton();
+		const auto* animData = player->GetAnimData();
 		const auto* attackSequence = animData->animSequence[kSequence_Weapon];
 		if (!attackSequence || !attackSequence->m_spTextKeys->FindFirstByName("interruptLoop")
 			|| attackSequence->m_eState != NiControllerSequence::ANIMATING)
 			return false;
-		const auto weaponInfo = g_thePlayer->baseProcess->GetWeaponInfo();
+		const auto weaponInfo = player->baseProcess->GetWeaponInfo();
 		if (!weaponInfo || !weaponInfo->weapon || !weaponInfo->weapon->IsAutomatic())
 			return false;
 		const auto attackSpeed = weaponInfo->GetShotTime();
@@ -521,7 +635,7 @@ namespace AllowAttackKey
 
 	bool __fastcall AllowAttackHook(Decoding::HighProcess* process)
 	{
-		if (process == g_thePlayer->baseProcess)
+		if (process == PlayerCharacter::GetSingleton()->baseProcess)
 		{
 			if (HasAllowAttackKeyPassed())
 				return true;
@@ -538,7 +652,7 @@ namespace AllowAttackKey
 	template <UInt32* Address>
 	AnimAction __fastcall ReloadAnimActionHook(Actor* actor)
 	{
-		if (HasAllowAttackKeyPassed())
+		if (actor == PlayerCharacter::GetSingleton() && HasAllowAttackKeyPassed())
 			return kAnimAction_Attack;
 		return ThisStdCall<AnimAction>(*Address, actor);
 	}
@@ -557,47 +671,124 @@ namespace AllowAttackKey
 		WriteRelCall(0x893E32, ReloadAnimActionHook<&g_reloadAnimActionAddr1>, &g_reloadAnimActionAddr1);
 		WriteRelCall(0x893E42, ReloadAnimActionHook<&g_reloadAnimActionAddr2>, &g_reloadAnimActionAddr2);
 	}
-	
-}
 
-
-namespace HolsterUnholsterLocomotionFixes
-{
-	void ApplyHooks()
+	// Stewie's Tweaks bFireWhileAiming replaces the TESAnimGroup::IsAimAnim call at 0x894375 in Actor::FiresWeapon.
+	// Outside VATS the player can fire while the aim sequences still blend in, except with two-handle weapons that use
+	// reload G (grenade launchers). Its hook reads the caller's frame, so it cannot be called from here.
+	bool FireWhileAimingTweakApplies(const TESObjectWEAP* weapon)
 	{
-	
-		// AnimData::GetNthSequenceGroupID(animData, sequenceType_1);
-		// Fix issue where new movement anim is played during equip or unequip
-		WriteRelCall(0x897237, INLINE_HOOK(UInt16, __fastcall, AnimData* animData, void*, eAnimSequence sequenceType)
+		constexpr UInt32 isAimAnimCall = 0x894375;
+		constexpr UInt32 isAimAnim = 0x4937C0; // TESAnimGroup::IsAimAnim, the same test as TESAnimGroup::IsAim
+		if (*reinterpret_cast<UInt8*>(isAimAnimCall) != 0xE8 || GetRelJumpAddr(isAimAnimCall) == isAimAnim)
+			return false;
+		return VATSCameraData::GetSingleton()->eMode == VATSCameraData::VATS_MODE_NONE && weapon
+			&& !(weapon->eWeaponType == TESObjectWEAP::kWeapType_TwoHandHandle && weapon->reloadAnim == TESObjectWEAP::eReload_G);
+	}
+
+	// Returns false when Actor::FiresWeapon (0x893A40) treats the actor as out of ammo (it clicks instead of attacking).
+	// Stewie's Tweaks replaces two jumps in that check with hooks that read its frame, so their rules are repeated here
+	// when those jumps are in place:
+	// - bClipSizeMatters (0x893C13): outside VATS the player needs a whole shot's ammo in the clip.
+	// - god mode fix (0x893C37, always on): the player fires without ammo in god mode unless demigod mode is on.
+	bool HasAmmoToFire(Actor* actor, TESObjectWEAP* weapon)
+	{
+		const auto isJumpAt = [](UInt32 address) { return *reinterpret_cast<UInt8*>(address) == 0xE9; };
+		auto* player = PlayerCharacter::GetSingleton();
+		const auto isPlayer = actor == player;
+		const auto* ammoInfo = actor->baseProcess->GetAmmoInfo();
+		bool outOfAmmo = false;
+		if (weapon->ammo.IsRockItLauncher())
+			outOfAmmo = !isPlayer || !player->GetRockItAmmoCount();
+		else if (weapon->GetEquippedAmmo(actor))
+			outOfAmmo = !ammoInfo || ammoInfo->count < weapon->ammoUse;
+		const auto clipSizeMatters = isJumpAt(0x893C13) && isPlayer
+			&& VATSCameraData::GetSingleton()->eMode == VATSCameraData::VATS_MODE_NONE;
+		if (outOfAmmo && ammoInfo && ammoInfo->count && !clipSizeMatters)
+			outOfAmmo = false;
+		if (outOfAmmo && isJumpAt(0x893C37) && isPlayer && IsGodMode() && !IsDemigodMode())
+			outOfAmmo = false;
+		return !outOfAmmo;
+	}
+
+	bool CanFireWeapon(Actor* actor)
+	{
+		auto* process = actor->baseProcess;
+		if (!process)
+			return false;
+		auto* player = PlayerCharacter::GetSingleton();
+		const auto isPlayer = actor == player;
+
+		// PlayerCharacter::Update only reads the attack control when these checks pass (0x941E64-0x9420F7).
+		if (isPlayer)
 		{
-			auto* addrOfRetn = GetLambdaAddrOfRetnAddr(_AddressOfReturnAddress());
-			auto* _ebp = GetParentBasePtr(addrOfRetn);
-			const auto groupId = animData->groupIDs[sequenceType];
-			const auto nextGroupId = *reinterpret_cast<UInt16*>(_ebp - 0x24);
-			if (sequenceType == kSequence_Movement && groupId != nextGroupId && (groupId & 0xFF) == (nextGroupId & 0xFF))
+			if (Interface::IsInMenuMode())
+				return false;
+			if (player->disabledControlFlags & PlayerCharacter::kControlFlag_Fight)
+				return false;
+			if (player->grabType == PlayerCharacter::kGrabType_InventoryDrop || player->grabType == PlayerCharacter::kGrabType_Telekinesis)
+				return false;
+			if (actor->actorMover && actor->actorMover->GetMovementFlags() & kMoveFlag_Swimming)
+				return false;
+		}
+		if (actor->IsKnockedOut() || actor->IsParalyzed() || actor->lifeState != 0
+			|| process->GetCurrentAnimAction() == kAnimAction_Stagger || process->GetSitSleepState() != 0)
+			return false;
+
+		// Actor::FiresWeapon checks, including the calls patched by kNVSE (allowAttack, interruptLoop) and Stewie's Tweaks.
+		auto* weaponInfo = process->GetWeaponInfo();
+		auto* weapon = weaponInfo ? weaponInfo->weapon : nullptr;
+		if (weapon && !HasAmmoToFire(actor, weapon))
+			return false;
+		const auto animAction = ReloadAnimActionHook<&g_reloadAnimActionAddr1>(actor);
+		if (animAction == kAnimAction_Reload || animAction == kAnimAction_ReloadLoop)
+			return false;
+		if (!actor->IsWeaponDrawn())
+			return false;
+		if (!AllowAttackHook(reinterpret_cast<Decoding::HighProcess*>(process)))
+			return false;
+		auto* animData = isPlayer ? player->GetAnimData() : process->GetAnimData();
+		if (!animData)
+			return false;
+		auto* sequence = animData->GetCurrentSequence(kSequence_Weapon);
+		if (!sequence || !sequence->animGroup)
+			return false;
+		auto* group = sequence->animGroup.data;
+		if (group->IsAim() && !(isPlayer && FireWhileAimingTweakApplies(weapon)))
+		{
+			// An aim transition (AimTransitions) counts as still easing in.
+			if (sequence->m_eState != NiControllerSequence::ANIMATING || AimTransitions::HoldsFire(sequence))
+				return false;
+			for (const auto sequenceId : { kSequence_WeaponUp, kSequence_WeaponDown })
 			{
-				if (auto* weaponAnim = animData->animSequence[kSequence_Weapon]; weaponAnim && weaponAnim->animGroup)
-				{
-					const auto baseWeaponGroupId = weaponAnim->animGroup->GetBaseGroupID();
-					if (baseWeaponGroupId == kAnimGroup_Equip || baseWeaponGroupId == kAnimGroup_Unequip)
-					{
-						*addrOfRetn = 0x897682;
-						return 0;
-					}
-				}
+				const auto* pitchSequence = animData->GetCurrentSequence(sequenceId);
+				if (pitchSequence && pitchSequence->m_eState != NiControllerSequence::ANIMATING)
+					return false;
 			}
-			return groupId;
-		}));
+			if (!isPlayer && actor->typeID == kFormType_Character)
+			{
+				const auto isSneakGroup = group->GetMoveType() == kAnimMoveType_Sneaking;
+				if (isSneakGroup != actor->IsSneaking())
+					return false;
+			}
+		}
+		else if (group->IsAttack())
+		{
+			switch (group->GetGroupInfo()->actionType)
+			{
+			case kAnimGroupActionType_Loop:
+			case kAnimGroupActionType_AttackSpin:
+				break;
+			case kAnimGroupActionType_Attack: // The next attack starts once the group action reaches AGA_ATTACK_STOP (3).
+				if (animData->sequenceState1[kSequence_Weapon] != kSeqState_Unk3)
+					return false;
+				break;
+			default:
+				return false;
+			}
+		}
+		return true;
 	}
-
-	bool IsTryingToEndEquip(UInt32* addrOfRetn)
-	{
-		// need to check here to prevent game from trying to end movement sequence during equip/unequip
-
-		auto* _ebp = GetParentBasePtr(addrOfRetn);
-		const auto nextGroupId = *reinterpret_cast<AnimGroupID*>(_ebp - 0x40);
-		return nextGroupId == kAnimGroup_Equip || nextGroupId == kAnimGroup_Unequip;
-	}
+	
 }
 
 
@@ -617,13 +808,12 @@ void ApplyFixLoopingReloadStartHooks()
 					return; // do nothing
 			}
 			// original call; blends to aim anim
-			ThisStdCall(0x4994F0, animData, sequenceId, bChar);
+			animData->BlendOut(sequenceId, bChar);
 		}));
 	}
 #endif
 }
 
-PluginINISettings g_pluginSettings;
 thread_local PluginGlobalData g_globals;
 
 thread_local bool g_isThreadCacheEnabled = false;
@@ -700,42 +890,9 @@ void ApplyHooks()
 	// stop ° in console
 	hHook = SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, NULL, 0);
 #endif
-	const auto iniPath = R"(Data\NVSE\Plugins\kNVSE.ini)";
-	CSimpleIniA ini;
-	ini.SetUnicode();
-	if (ini.LoadFile(iniPath) < 0)
-	{
-		ERROR_LOG("INI file missing, generating a new one.");
-	}
-	g_logLevel = ini.GetOrCreate("General", "iConsoleLogLevel", 1, "; 0 = no log, 1 = kNVSE.log, 2 = console log");
-	g_errorLogLevel = ini.GetOrCreate("General", "iErrorLogLevel", 1, "; 0 = no log, 1 = kNVSE.log, 2 = error console log");
-	auto& conf = g_pluginSettings;
+	Settings::Load();
+	const auto& conf = g_pluginSettings;
 
-#if 0
-	conf.fixBlendSamePriority = ini.GetOrCreate("General", "bFixBlendSamePriority", 1, "; fix blending weapon animations with same bone priorities causing flickering as game tries to blend them with bones with the next high priority");
-	conf.fixLoopingReloadStart = ini.GetOrCreate("General", "bFixLoopingReloadStart", 1, "; fix looping reload start anims transitioning to aim anim before main looping reload anim");
-
-	g_disableFirstPersonTurningAnims = ini.GetOrCreate("General", "bDisableFirstPersonTurningAnims", 1, "; disable first person turning anims (they mess with shit and serve barely any purpose)");
-#endif
-	conf.blendSmoothing = ini.GetOrCreate("Blend Fixes", "bBlendSmoothing", 1, "; applies smoothing and easing into the animation blending algorithm to prevent snapping and add fluidity between anims. for some animations this might not be wanted, add noBlendSmoothing as text key to disable.");
-	conf.blendSmoothingRate = ini.GetOrCreate("Blend Fixes", "fBlendSmoothingRate", 0.075, "; the rate the blend smoothing algorithm smooths between weights animations. higher values mean more fluidity but slower blends.");
-	if (conf.blendSmoothingRate == 0.0f)
-		conf.blendSmoothingRate = 0.075f;
-	conf.fixSpineBlendBug = ini.GetOrCreate("Blend Fixes", "bFixSpineBlendBug", 1, "; fix spine blend bug when aiming down sights in 3rd person and cancelling the aim while looking up or down (requires bBlendSmoothing).");
-	conf.fixAttackISTransition = ini.GetOrCreate("General", "bFixAttackISTransition", 1, "; fix iron sight attack anims being glued to player's face even after player has released aim button. kNVSE will trigger a blend to the hipfire attack animation when the attack key is released.");
-
-	conf.fixBlendSamePriority = ini.GetOrCreate("Blend Fixes", "bFixBlendSamePriority", 1, "; try to fix blending weapon animations with same bone priorities causing flickering as game tries to blend them with bones with the next high priority anim (usually mtidle.kf)");
-	conf.fixEndKeyTimeShorterThanStopTime = ini.GetOrCreate("Anim Fixes", "bFixEndKeyTimeShorterThanStopTime", 1, "; try to fix animations with broken export stop time where it's greater than the end key time and time of last transform data");
-	conf.fixWrongAKeyInRespectEndKeyAnim = ini.GetOrCreate("Anim Fixes", "bFixWrongAKeyInRespectEndKeyAnim", 1, "; try to fix animations where animator messed up the a: text key value in the first person animation. Previous versions of kNVSE ignored this key in first person animations.");
-	conf.fixWrongPrnKey = ini.GetOrCreate("Anim Fixes", "bFixWrongPrnKey", 1, "; try to fix animations where animator messed up the prn text key value in the first person animation. Previous versions of kNVSE ignored this key in first person animations.");
-	conf.fixWrongAnimName = ini.GetOrCreate("Anim Fixes", "bFixWrongAnimName", 1, "; try to fix animations where the name of the animation file does not match anim group name.");
-	conf.fixMissingPrnKey = ini.GetOrCreate("Anim Fixes", "bFixMissingPrnKey", 1, "; try to fix animations where the prn key is missing in the first person animation.");
-	conf.fixReloadStartAllowReloadTweak = ini.GetOrCreate("Anim Fixes", "bFixReloadStartAllowReloadTweak", 1, "; fix looping reloads in Stewie Tweak \"Allow Reload In Attack\" when attacking when attack is done when Aim is EaseIn and ReloadXStart becomes TransDest.");
-
-	const std::string legacyAnimTimePaths = ini.GetOrCreate("Anim Fixes", "sLegacyAnimTimePaths", "B42Inject,B42Interact,B42Loot", "; use legacy anim time algorithm for these paths (these mods rely on bugged behavior from previous versions of kNVSE).");
-	if (!legacyAnimTimePaths.empty())
-		conf.legacyAnimTimePaths = SplitString(legacyAnimTimePaths);
-		
 	//WriteRelJump(0x4949D0, AnimationHook);
 	
 	WriteRelCall(0x494989, HandleAnimationChange);
@@ -750,29 +907,39 @@ void ApplyHooks()
 
 	// WriteRelJump(0x4951D7, FixSpineBlendBug);
 
-#if 0
-	HolsterUnholsterLocomotionFixes::ApplyHooks();
-#endif
-	if (conf.fixSpineBlendBug)
+	if (conf.blendSmoothing && conf.fixSpineBlendBug)
 		BlendFixes::ApplyAimBlendHooks();
 	BlendFixes::ApplyHooks();
+	AnimSwitch::WriteHooks();
+	Eases::WriteHooks();
+	if (conf.blendSmoothing && conf.fixBlendFromPose)
+		PoseBlendFixes::ApplyHooks();
+	if (conf.blendSmoothing)
+	{
+		MovementTransitions::WriteHooks();
+		if (conf.fixSpineBlendBug)
+			AimTransitions::WriteHooks();
+		AimPitch::WriteHooks();
+	}
 	
-	if (ini.GetOrCreate("Engine Fixes", "bFixLoopingReloads", 1, "; see https://www.youtube.com/watch?v=Vnh2PG-D15A"))
-	{
-		WriteRelCall(0x8BABCA, LoopingReloadFixHook);
-		WriteRelCall(0x948CEC, LoopingReloadFixHook); // part of cancelling looping reload after shooting
-	}
+	// These check their setting each time they run, because the menu can switch them on and off.
+	WriteRelCall(0x8BABCA, LoopingReloadFixHook);
+	WriteRelCall(0x948CEC, LoopingReloadFixHook); // part of cancelling a looping reload after shooting
+	AccumBlendFix::WriteHooks();
+	FireDirection::WriteHooks();
+	WriteRelCall(0x4951D2, FixBlendMult);
 
-	if (ini.GetOrCreate("Engine Fixes", "bFixIdleStrafing", 1, "; allow player to strafe/turn sideways mid idle animation"))
+	if (conf.fixModReloadAnims)
+		ModReloadAnimFix::ApplyHooks();
+
+	if (conf.fixNPCLoopingReloads)
+		NPCLoopingReloadFix::ApplyHooks(conf.fixModReloadAnims);
+
+	if (conf.fixAimUpDownVariants)
+		UpDownVariantFix::WriteHooks();
+
+	if (conf.fixIdleStrafing)
 		FixIdleAnimStrafe();
-
-	if (ini.GetOrCreate("Blend Fixes", "bFixBlendAnimMultipliers", 1, "; fix blend times not being affected by animation multipliers (fixes animations playing twice in 1st person when an anim multiplier is big)"))
-		WriteRelCall(0x4951D2, FixBlendMult);
-
-	if (ini.SaveFile(iniPath, false) < 0)
-	{
-		ERROR_LOG("Failed to save ini file");
-	}
 
 	ApplyNiHooks();
 
@@ -802,18 +969,19 @@ void ApplyHooks()
 	// WriteRelCall(0x97F36D, NonExistingAnimHook<-0xC>);
 	// WriteRelCall(0x8B7985, NonExistingAnimHook<-0x14>);
 	// WriteRelCall(0x495630, NonExistingAnimHook<-0x14>);
-	// WriteRelCall(0x493DC0, NonExistingAnimHook<-0x98>); no go - causes stack overflow in PickAnimations since it calls LoadCustomAnimation that calls this
+	// 0x493DC0 (Animation::InitGroupSpeed) is hooked in Overrides::WriteHooks
 	// WriteRelCall(0x493115, NonExistingAnimHook<-0x18C>);
 	// WriteRelCall(0x490626, NonExistingAnimHook<-0x90>);
 	// WriteRelCall(0x49022F, NonExistingAnimHook<-0x54>);
 	// WriteRelCall(0x490066, NonExistingAnimHook<-0x54>);
 	/* experimental end */
 
-	// AnimData::GetSequenceBaseFromMap
-	WriteRelCall(0x49472B, OverrideWithCustomAnimHook<-0x8>);
+	// Animation::GroupLoaded
+	WriteRelCall(0x49472B, GroupLoadedHook<-0x8>);
 	//  AnimData::GetAnimGroupForID
 	WriteRelCall(0x49651B, OverrideWithCustomAnimHook<-0x8>);
 #endif
+	Overrides::WriteHooks();
 	
 	// AnimData destructor
 	WriteRelCall(0x48FB82, INLINE_HOOK(void, __fastcall, AnimData* animData)
@@ -822,49 +990,23 @@ void ApplyHooks()
 
 		// hooked call
 		ThisStdCall(0x48FF50, animData);
+		// Runs after the idles are freed, so anything that still looks up an animation has its state, and before the
+		// sequences leave the controller manager.
+		Overrides::OnAnimDataDelete(animData);
 	}));
 
-	// BSTasklet::SetData
-	// Runs when actor switches ammo type in Stewie Tweaks
-	using BSTasklet = void;
-	static UInt32 uiBSTaskletSetDataAddr1;
-	WriteRelCall(0x9465FF, INLINE_HOOK(void, __fastcall, BSTasklet* tasklet, void*, BaseProcess::AmmoInfo* ammoInfo)
-	{
-		OnReloadHandler::SetDidReload(g_thePlayer, ReloadType::AmmoSwap);
-		ThisStdCall(uiBSTaskletSetDataAddr1, tasklet, ammoInfo);
-	}), &uiBSTaskletSetDataAddr1);
-
-	// BSTasklet::SetData
-	// Runs when actor switches ammo type in pip-boy
-	static UInt32 uiBSTaskletSetDataAddr2;
-	WriteRelCall(0x780723, INLINE_HOOK(void, __fastcall, BSTasklet* tasklet, void*, BaseProcess::AmmoInfo* ammoInfo)
-	{
-		OnReloadHandler::SetDidReload(g_thePlayer, ReloadType::AmmoSwap);
-		ThisStdCall(uiBSTaskletSetDataAddr2, tasklet, ammoInfo);
-	}), &uiBSTaskletSetDataAddr2);
-
+	ReloadKinds::WriteHooks();
 
 	WriteRelCall(0x490A35, RemoveDuplicateAnimsHook);
 
 	// AnimData::GetNextWeaponSequenceKey
-	// fixes respectEndKey not working for a: keys
+	// Fixes respectEndKey not applying to a: keys. A player 3rd person sequence that takes its times from a 1st person
+	// animation (RespectEndKey) also takes its a: keys from that animation.
 	WriteRelCall(0x495E6C, INLINE_HOOK(NiTextKeyExtraData*, __fastcall, BSAnimGroupSequence* sequence)
 	{
-		NiTextKeyExtraData* defaultData = sequence->m_spTextKeys;
-		const auto* anim1st = Find1stPersonRespectEndKeyAnim(g_thePlayer->firstPersonAnimData, sequence);
-		if (anim1st)
+		if (const auto* anim1st = RespectEndKey::TimesSource(sequence))
 			return anim1st->m_spTextKeys;
-		return defaultData;
-	}));
-
-	// BSAnimGroupSequence::GetCycleType
-	// stop dumb limitation on CLAMP sequences not being allowed to locomotion
-	WriteRelCall(0x4909BC, INLINE_HOOK(UInt32, __fastcall, BSAnimGroupSequence* anim)
-	{
-		const static NiFixedString key = "allowClampInLocomotion";
-		if (anim->m_spTextKeys->FindFirstByName(key))
-			return NiControllerSequence::kCycle_Loop;
-		return anim->m_eCycleType;
+		return sequence->m_spTextKeys;
 	}));
 
 	// NiControllerSequence destructor
@@ -873,9 +1015,9 @@ void ApplyHooks()
 		// hooked call
 		*reinterpret_cast<UInt32*>(anim) = kVtbl_NiControllerSequence;
 		auto* retnAddr = GetLambdaAddrOfRetnAddr(_AddressOfReturnAddress());
-		SequenceExtraDatas::Delete(anim);
-		kBlendInterpolatorExtraData::EraseSequence(anim);
-		// EraseTimeTrackedAnim(anim); we do store a smart pointer to the anim in g_timeTrackedAnims
+		// Sequence extra data is released when the sequence leaves its manager (SequenceExtraDatas::WriteHooks).
+		// No AnimTime outlives the sequence: g_timeTrackedAnims holds a reference to it.
+		// Deactivating also clears the blend items' pointers to this sequence (kBlendInterpItem::sequence).
 		if (anim->m_eState != NiControllerSequence::INACTIVE)
 			anim->Deactivate(0.0f, false);
 		*retnAddr = 0xA3565E;
@@ -904,8 +1046,9 @@ void ApplyHooks()
 		{
 			return seq->offset + animData->timePassed;
 		};
-		if (const auto* anim1st = Find1stPersonRespectEndKeyAnim(animData, anim))
-			return toAnimTime(g_thePlayer->firstPersonAnimData, anim1st);
+		auto* player = PlayerCharacter::GetSingleton();
+		if (const auto* anim1st = animData == player->baseProcess->animData ? RespectEndKey::TimesSource(anim) : nullptr)
+			return toAnimTime(player->firstPersonAnimData, anim1st);
 		return toAnimTime(animData, anim);
 	}));
 #endif
@@ -969,6 +1112,7 @@ void ApplyHooks()
 			// AnimFixes::EraseNegativeAnimKeys(anim);
 			AnimFixes::FixWrongKFName(anim, fileName);
 			AnimFixes::FixMissingPrnKey(anim, fileName);
+			AnimFixes::FixShortGaitBlend(anim, fileName);
 		}
 		return &anim->m_kName;
 	}));
@@ -1002,22 +1146,16 @@ void ApplyHooks()
 		return ThisStdCall<bool>(0x853130, map, name, out);
 	}));
 
-	// AnimData::PlayAnimGroup
-	// used to rig GetCurrentAmmoRounds command to add 1 to the result if we are about to play a looping reload anim
-	WriteRelCall(0x8BAD2C, INLINE_HOOK(void, __fastcall, AnimData *animData, void*, UInt16 groupID, int flags, int queuedState, eAnimSequence sequenceID)
-	{
-		g_globals.isInLoopingReloadPlayAnim = true;
-		ThisStdCall(0x494740, animData, groupID, flags, queuedState, sequenceID);
-		g_globals.isInLoopingReloadPlayAnim = false;
-	}));
+	WriteRelCall(0x8BAD2C, ReloadLoopNextRoundHook);
 
 
 	const auto writeAttackLoopToAimHooks = []
 	{
 		const static auto shouldApplyAttackLoopToAim = []
 		{
-			const auto* animData = g_thePlayer->GetAnimData();
-			const auto* baseProcess = g_thePlayer->baseProcess;
+			auto* player = PlayerCharacter::GetSingleton();
+			const auto* animData = player->GetAnimData();
+			const auto* baseProcess = player->baseProcess;
 			const auto* attackSequence = animData->animSequence[kSequence_Weapon];
 			const auto* ammoInfo = baseProcess->GetAmmoInfo();
 			const auto hasInterrupt = [&]  { return attackSequence && attackSequence->m_spTextKeys->FindFirstByName("interruptLoop"); };
@@ -1031,7 +1169,7 @@ void ApplyHooks()
 		{
 			ThisStdCall(0x8BB650, player, isAiming, a2, a3);
 
-			auto* animData = g_thePlayer->GetAnimData();
+			auto* animData = PlayerCharacter::GetSingleton()->GetAnimData();
 
 			if (!shouldApplyAttackLoopToAim())
 				return;
@@ -1047,7 +1185,7 @@ void ApplyHooks()
 		{
 			ThisStdCall(0x8BB650, player, isAiming, a2, a3);
 
-			auto* animData = g_thePlayer->GetAnimData();
+			auto* animData = PlayerCharacter::GetSingleton()->GetAnimData();
 
 			if (!shouldApplyAttackLoopToAim())
 				return;
@@ -1065,9 +1203,10 @@ void ApplyHooks()
 		WriteRelCall(0x949720, INLINE_HOOK(UInt32, __fastcall, AnimData* animData3rd, void*, eAnimSequence sequenceId)
 		{
 			const auto defaultResult = animData3rd->sequenceState1[sequenceId];
-			if (animData3rd->actor != g_thePlayer)
+			auto* player = PlayerCharacter::GetSingleton();
+			if (animData3rd->actor != player)
 				return defaultResult;
-			const auto* animData = g_thePlayer->GetAnimData();
+			const auto* animData = player->GetAnimData();
 			const auto* weaponInfo = animData->actor->baseProcess->GetWeaponInfo();
 			const auto* attackSequence = animData->animSequence[kSequence_Weapon];
 			if (!attackSequence || !attackSequence->m_spTextKeys->FindFirstByName("interruptLoop")
@@ -1113,6 +1252,8 @@ void ApplyHooks()
 	WriteRelCall(0x8885C9, INLINE_HOOK(void, __fastcall, AnimData* animData, void*, Actor* actor)
 	{
 		OnActorUpdateAnimation::Dispatch(actor);
+		AimPitch::Update(animData, actor);
+		Anchors::Update(animData, actor);
 		ThisStdCall(uiAnimDataUpdateControllersAddr, animData, actor);
 	}), &uiAnimDataUpdateControllersAddr);
 
@@ -1138,30 +1279,45 @@ void ApplyHooks()
 		return ThisStdCall<double>(0x646020, weap, hasMod);
 	}), &uiGetAttackSpeedMultGetAnimAttackMultAddr);
 
-	WriteRelCall(0x897712, INLINE_HOOK(NiControllerSequence::AnimState, __fastcall, BSAnimGroupSequence* anim)
-	{
-		// INACTIVE -> do not end movement
-		// ANIMATING -> end movement
-		auto* addrOfRetn = GetLambdaAddrOfRetnAddr(_AddressOfReturnAddress());
-#if 0
-		if (HolsterUnholsterLocomotionFixes::IsTryingToEndEquip(addrOfRetn))
-			return NiControllerSequence::INACTIVE;
-#endif
-		if (anim->animGroup->GetBaseGroupID() == kAnimGroup_JumpLand)
-			return anim->m_fLastScaledTime >= anim->m_fEndKeyTime ? NiControllerSequence::ANIMATING : NiControllerSequence::INACTIVE;
-		// stop game from not ending move anims immediately
-		return NiControllerSequence::ANIMATING;
-	}));
-
-	// NiControllerManager::DeactivateSequence
+	// NiControllerManager::DeactivateSequence in Animation::ClearGroup (Animation at [ebp-8], section at [ebp-4]).
 	WriteRelCall(0x496208, INLINE_HOOK(bool, __fastcall, NiControllerManager* manager, void*, BSAnimGroupSequence* pkSequence, float fEaseOut)
 	{
-		if (g_pluginSettings.blendSmoothing && pkSequence->animGroup->GetSequenceType() == kSequence_Movement &&
-			pkSequence->m_eState == NiControllerSequence::EASEIN && fEaseOut > 0.0f)
+		auto* animData = GET_CALLER_VAR_LAMBDA(AnimData*, -0x8);
+		const auto sequenceType = GET_CALLER_VAR_LAMBDA(eAnimSequence, -0x4);
+		bool result;
+		if (g_pluginSettings.blendSmoothing && g_pluginSettings.fixBlendFromPose)
+			PoseBlendFixes::RecordHardCut(animData, pkSequence, fEaseOut);
+		const auto animSwitch = AnimSwitch::Current(animData);
+		// A variant that BlendFixes cross faded in (TransitionToVariant) can be ended by the engine while it is still
+		// easing in, for example an unequip that ends during a stance switch. Deactivate would ease it out from full
+		// weight and the pose would jump toward the variant's stance, so the switch eases it out from its current weight.
+		if (pkSequence->m_eState == NiControllerSequence::EASEIN && fEaseOut > 0.0f
+			&& ((g_pluginSettings.blendSmoothing && pkSequence->animGroup->GetSequenceType() == kSequence_Movement)
+				|| BlendFixes::ContinuesVariant(*pkSequence)))
 		{
-			return pkSequence->DeactivateNoReset(fEaseOut, false);
+			result = animSwitch.EaseOut(pkSequence, fEaseOut);
 		}
-		return ThisStdCall<bool>(0x47B220, manager, pkSequence, fEaseOut);
+		else
+		{
+			result = ThisStdCall<bool>(0x47B220, manager, pkSequence, fEaseOut);
+			animSwitch.Add(pkSequence);
+		}
+		if (sequenceType == kSequence_Movement) [[msvc::noinline_calls]]
+		{
+			MovementBlendFixes::TrackLastEaseOut(animData);
+		}
+		return result;
+	}));
+
+	// Same call in Animation::ClearGroup, for the section's linked sequence.
+	WriteRelCall(0x4961DE, INLINE_HOOK(bool, __fastcall, NiControllerManager* manager, void*, NiControllerSequence* pkSequence, float fEaseOut)
+	{
+		auto* animData = GET_CALLER_VAR_LAMBDA(AnimData*, -0x8);
+		if (g_pluginSettings.blendSmoothing && g_pluginSettings.fixBlendFromPose)
+			PoseBlendFixes::RecordHardCut(animData, pkSequence, fEaseOut);
+		const bool result = ThisStdCall<bool>(0x47B220, manager, pkSequence, fEaseOut);
+		AnimSwitch::Current(animData).Add(pkSequence);
+		return result;
 	}));
 
 	// NiControllerManager::CreateTempBlendSequence
@@ -1201,9 +1357,11 @@ void ApplyHooks()
 		const bool turningRight = (moveFlags & kMoveFlag_TurnRight) != 0;
 		if (turningLeft || turningRight)
 		{
-			NiControllerSequence* moveSequence;
-			[[msvc::noinline_calls]] {
-				moveSequence = actor->baseProcess->GetAnimData()->controllerManager->FindSequence([](const NiControllerSequence* seq)
+			// An actor whose skeleton has no NiControllerManager (B42 Quickthrow's xlrQTThrower) plays nothing
+			const auto* manager = actor->baseProcess->GetAnimData()->controllerManager;
+			NiControllerSequence* moveSequence = nullptr;
+			if (manager) [[msvc::noinline_calls]] {
+				moveSequence = manager->FindSequence([](const NiControllerSequence* seq)
 				{
 					if (NOT_TYPE(seq, BSAnimGroupSequence))
 						return false;
@@ -1270,9 +1428,8 @@ void ApplyHooks()
 						if (block.m_spInterpCtlr && block.m_spInterpCtlr->GetType() == NiMultiTargetTransformController::ms_RTTI)
 							block.m_pkBlendInterp = nullptr;
 					}
-					auto* sequenceExtraData = SequenceExtraDatas::GetOrCreate(sequence);
-					sequenceExtraData->needsStoreTargets = true;
 				}
+				SequenceExtraDatas::MarkStoreTargets(manager);
 				return nullptr;
 			}
 		}
@@ -1312,17 +1469,27 @@ void ApplyHooks()
 	}));
 
 	BlendSmoothing::WriteHooks();
+	SequenceExtraDatas::WriteHooks();
 	
 	JIPFixes::Init();
-	
-	// fix extra data loading
-	WriteRelCall(0x9F2ABB, INLINE_HOOK(void, __fastcall, PatrolActorPackageData* obj)
+}
+
+namespace
+{
+	// NiControllerSequence::GetState of a section's current sequence in Animation::Update (Animation at [ebp-0x18C], time
+	// step at [ebp-0x5C]). The result decides whether the sequence's clock runs at the group's speed. The engine calls it
+	// once per update for each section that has a group and sequence and is not held (Animation::cSkipUpdate), after the
+	// step is added to the Animation's time. Features that run their own clocks do so here; otherwise it returns the
+	// answer of the BlendFixes hook that this one replaces.
+	NiControllerSequence::AnimState __fastcall SectionClockHook(NiControllerSequence* sequence)
 	{
-		if (!obj->pActor)
-			return;
-		ThisStdCall<void*>(0x5D43C0, obj);
-	}));
-	
+		auto* animData = GET_CALLER_VAR(AnimData*, -0x18C);
+		const float fStep = GET_CALLER_VAR(float, -0x5C);
+		if (MovementTransitions::RunClock(animData, sequence, fStep))
+			return NiControllerSequence::ANIMATING;
+		AimTransitions::RunClock(animData, sequence, fStep);
+		return BlendFixes::ContinuedVariantState(animData, sequence);
+	}
 }
 
 void WriteDelayedHooks()
@@ -1332,31 +1499,66 @@ void WriteDelayedHooks()
 #endif
 	NiHooks::WriteDelayedHooks();
 	AllowAttackKey::ApplyHooks();
-
-	// hooking TESForm::GetFlags
-	// Runs on empty clip when reloading
-	// nvac hooks here so it has to be delayed
-	static UInt32 uiTESFormGetFlagsAddr = 0x44DDC0;
-	WriteRelCall(0x8A8C1B, INLINE_HOOK(UInt32, __fastcall, TESForm* form)
+	ModReloadAnimFix::WriteDelayedHooks();
+	NPCLoopingReloadFix::WriteDelayedHooks();
+	AmmoKeys::WriteDelayedHooks();
+	WeaponFire::WriteHooks();
+	BlendFixes::WriteDelayedHooks();
+	RespectEndKey::WriteDelayedHooks();
+	if (g_pluginSettings.blendSmoothing)
 	{
-		auto* actor = GET_CALLER_VAR_LAMBDA(Actor*, -0x1C);
-		[[msvc::noinline_calls]] { OnReloadHandler::SetDidReload(actor, ReloadType::NonPartial); }
-		return ThisStdCall<UInt32>(uiTESFormGetFlagsAddr, form);
-	}), &uiTESFormGetFlagsAddr);
+		MovementTransitions::WriteDelayedHooks();
+		if (g_pluginSettings.fixSpineBlendBug)
+			AimTransitions::WriteDelayedHooks();
+		// Animation::Update, over the hook written by BlendFixes::WriteDelayedHooks
+		WriteRelCall(0x491B1B, SectionClockHook);
+	}
 
-	// TESForm::GetFlags
-	// Runs when player presses the reload control
-	static UInt32 uiTESFormGetFlagsAddr2 = 0x44DDC0;
-	WriteRelCall(0x9497A3, INLINE_HOOK(UInt32, __fastcall, TESForm* form)
+	// The two hooks below are written late because NVAC replaces these getter calls with the getter's body once the
+	// plugins have loaded (it patches every remaining call to BSAnimGroupSequence::GetCycleType and GetState). A hook
+	// written at load time would be overwritten.
+
+	// BSAnimGroupSequence::GetCycleType
+	// Lets CLAMP sequences be used in locomotion (start and stop animations play once).
+	WriteRelCall(0x4909BC, INLINE_HOOK(UInt32, __fastcall, BSAnimGroupSequence* anim)
 	{
-		auto* ammoInfo = g_thePlayer->baseProcess->GetAmmoInfo();
-		if (ammoInfo)
-		{
-			const auto reloadType = ammoInfo->count == 0 ? ReloadType::NonPartial : ReloadType::Partial;
-			OnReloadHandler::SetDidReload(g_thePlayer, reloadType);
-		}
-		return ThisStdCall<UInt32>(uiTESFormGetFlagsAddr2, form);
-	}), &uiTESFormGetFlagsAddr2);
+		const static NiFixedString key = "allowClampInLocomotion";
+		if (anim->m_spTextKeys->FindFirstByName(key) ||
+			(anim->animGroup && TransitionAnims::GetPathKind(anim->m_kName.Str(), anim->animGroup->groupID) != TransitionKind::None))
+			return NiControllerSequence::kCycle_Loop;
+		return anim->m_eCycleType;
+	}));
+
+	// NiControllerSequence::GetState of the movement sequence in Actor::PickAnimations. The result decides whether the
+	// movement section is blended out because the group picked in this update ([ebp-0x40], base group) belongs to
+	// another section.
+	WriteRelCall(0x897712, INLINE_HOOK(NiControllerSequence::AnimState, __fastcall, BSAnimGroupSequence* anim)
+	{
+		// INACTIVE keeps the movement, ANIMATING ends it.
+		// Equip and Unequip are picked on the update they start, and the next update picks the movement group again from
+		// the move flags. Ending the movement there would restart it on every draw and holster while moving. Their legs
+		// are below the movement's priority anyway.
+		const auto pickedGroup = GET_CALLER_VAR_LAMBDA(UInt32, -0x40) & 0xFF;
+		if (pickedGroup == kAnimGroup_Equip || pickedGroup == kAnimGroup_Unequip)
+			return NiControllerSequence::INACTIVE;
+		if (anim->animGroup->GetBaseGroupID() == kAnimGroup_JumpLand)
+			return anim->m_fLastScaledTime >= anim->m_fEndKeyTime ? NiControllerSequence::ANIMATING : NiControllerSequence::INACTIVE;
+		// A stop animation plays to its End key, where Animation::Update blends the section out.
+		if (MovementTransitions::Of(anim) == TransitionKind::Stop) [[msvc::noinline_calls]]
+			return NiControllerSequence::INACTIVE;
+		// End movement animations immediately.
+		return NiControllerSequence::ANIMATING;
+	}));
+
+	// Actor::PickAnimations picks the jump loop of an airborne actor only while its anim action is None, Attack,
+	// Attack_Follow_Through or Wait_For_Lower_Body_Anim (switch at 0x89676B, indexed by action + 1 through a byte table).
+	// Attack_Eject is not in that list. The update that starts with it picks the weapon's group, which blends the
+	// movement section out (0x897735), and the jump loop is not picked again until the fall time has passed. Without a
+	// jump animation in the movement section, Actor::UpdateRagdollAnimState runs foot IK in the air and pulls the pelvis
+	// toward the ground. The patch below gives Attack_Eject the same case as Attack.
+	constexpr UInt32 kJumpPickActionCases = 0x897818;
+	SafeWrite8(kJumpPickActionCases + Decoding::kAnimAction_Attack_Eject + 1,
+		*reinterpret_cast<UInt8*>(kJumpPickActionCases + Decoding::kAnimAction_Attack + 1));
 
 	if (auto* cmdGetCurrentAmmoRounds = const_cast<CommandInfo*>(g_cmdTable->GetByName("GetCurrentAmmoRounds")))
 	{
@@ -1364,7 +1566,8 @@ void WriteDelayedHooks()
 		cmdGetCurrentAmmoRounds->execute = [](COMMAND_ARGS) -> bool
 		{
 			defaultExec(PASS_COMMAND_ARGS);
-			if (g_globals.isInLoopingReloadPlayAnim && g_globals.isInConditionFunction)
+			// The round is loaded by the queued equip after the next round starts, unless keys loaded it already
+			if (g_globals.isInLoopingReloadPlayAnim && g_globals.isInConditionFunction && AmmoKeys::EngineLoadsRound(PlayerCharacter::GetSingleton()))
 				*result = *result + 1;
 			return true;
 		};

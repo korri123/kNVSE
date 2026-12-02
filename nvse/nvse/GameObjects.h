@@ -7,6 +7,7 @@
 
 namespace Decoding {
 	class HighProcess;
+	enum AnimAction : SInt16;
 }
 
 class TESObjectCELL;
@@ -173,6 +174,8 @@ public:
 	{
 		return CdeclCall<TESObjectREFR*>(0x56F930, apAVObjectIn);
 	}
+	// The model path of the base form (TESModel), relative to Data\Meshes; null if it has none
+	const char* GetModel() const { return ThisStdCall<const char*>(0x5715D0, this); }
 
 	MEMBER_FN_PREFIX(TESObjectREFR);
 #if RUNTIME
@@ -390,7 +393,7 @@ struct PathingRequest
 	UInt8 byte099;
 	UInt8 byte09A;
 	UInt8 byte09B;
-	UInt8 byte09C;
+	UInt8 bSoftGoalRadius;	// 09C: DetailedActorPathHandler continues to within 5 units of the goal
 	UInt8 byte09D;
 	UInt8 byte09E;
 	UInt8 byte09F;
@@ -405,13 +408,40 @@ struct PathingRequest
 	UInt8 gap0AD[3];
 };
 
+struct PathingNode
+{
+	UInt32 flags;
+	PathingLocation location;
+
+	// PathingNode::IsTeleportDoorNode
+	bool IsTeleportDoor() const { return (flags & 3) == 3; }
+};
+
+struct PathingSolution
+{
+	UInt32 vtbl;
+	UInt32 refCount;
+	UInt32 virtualNodes[4];				// 08
+	SInt32 firstLoadedVirtualNode;		// 18
+	SInt32 lastLoadedVirtualNode;		// 1C
+	UInt32 currentNodesVtbl;			// 20 BSSimpleArray<PathingNode>
+	PathingNode* currentNodes;			// 24
+	UInt32 numCurrentNodes;				// 28
+	UInt32 currentNodesAlloc;			// 2C
+	UInt32 previousNodes[4];			// 30
+	UInt8 bIncompletePath;				// 40
+
+	PathingNode* GetLastNode() { return ThisStdCall<PathingNode*>(0x6B05A0, this); }
+	PathingNode* GetNode(UInt32 index) { return ThisStdCall<PathingNode*>(0x6E7970, this, index); }
+};
+
 struct ActorPathHandler
 {
 	virtual ~ActorPathHandler();
 	UInt32 actor;
 	UInt32 actorMover;
-	UInt32 pathingSolution;
-	UInt32 pathingRequest;
+	PathingSolution* pathingSolution;
+	PathingRequest* pathingRequest;
 };
 
 struct DetailedActorPathHandler : ActorPathHandler
@@ -436,9 +466,9 @@ struct DetailedActorPathHandler : ActorPathHandler
 	UInt32 unk58;
 	UInt32 unk5C;
 	UInt32 moveFlags60;
-	UInt32 unk64;
+	UInt32 currentNodeIndex;	// 64: the actor is heading for node currentNodeIndex + 1
 	UInt32 unk68;
-	UInt32 unk6C;
+	float fPathLength;			// 6C
 	UInt32 unk70;
 	UInt32 unk74;
 	UInt32 unk78;
@@ -454,20 +484,30 @@ struct DetailedActorPathHandler : ActorPathHandler
 	UInt32 unkA0;
 	UInt32 unkA4;
 	UInt32 unkA8;
-	UInt32 unkAC;
+	float fGoalRadiusSqr;		// AC
 	UInt32 unkB0;
-	UInt32 unkB4;
+	float fDistanceTraveled;	// B4
 	UInt32 unkB8;
 	UInt32 unkBC;
 	UInt32 unkC0;
 	UInt32 unkC4;
-	UInt32 unkC8;
+	UInt32 eState;				// C8: 2 moving, 5 goal reached
 	UInt32 unkCC;
 	UInt32 unkD0;
 	UInt32 unkD4;
 	UInt32 unkD8;
-	UInt32 unkDC;
-	UInt32 unkE0;
+	UInt8 bRotating;			// DC
+	UInt8 bRotatesRight;
+	UInt8 bStaticAvoidance;
+	UInt8 bEndUpdatePath;
+	UInt8 bWaitingForUpdate;	// E0
+	UInt8 gapE1[3];
+
+	enum State : UInt32
+	{
+		kState_Moving = 2,
+		kState_GoalReached = 5,
+	};
 };
 
 
@@ -494,8 +534,8 @@ public:
 	UInt32 unk0C;
 	NiPoint3 overrideMovement;
 	PathingRequest* pathingRequest;
-	void* pathingSolution;
-	DetailedActorPathHandler* pathHandler;
+	PathingSolution* pathingSolution;
+	DetailedActorPathHandler* pathHandler;	// may be another ActorPathHandler type: check the vtable
 	Actor* actor;
 	UInt32 unk2C;
 	void* pathingMsgQueue;
@@ -504,21 +544,37 @@ public:
 	UInt32 movementFlags2;
 	UInt32 unk40;
 	PathingLocation pathingLocation;
-	UInt32 unk6C;
-	UInt8 byte70;
+	UInt32 eState;					// 6C
+	UInt8 bPathingFailed;			// 70
 	UInt8 bStrafeMoveFlags71;
-	UInt8 bResetMoveFlag72;
+	UInt8 bStopMovementNextUpdate;	// 72
 	UInt8 gap73;
-	UInt8 byte74;
+	UInt8 bWaitingForPath;			// 74
 	UInt8 byte75;
 	UInt8 byte76;
 	UInt8 isOverrideMovement;
-	UInt32 bHasResetMoveFlag78;
+	UInt8 bStopCurrentMoveAnim;		// 78: movement flags and delta are dropped while the walk anim still plays
+	UInt8 gap79[3];
+
+	enum State : UInt32
+	{
+		kState_Moving = 3,
+	};
+
+	// The path is done: the movement stops on the next update.
+	void StopMoving() { ThisStdCall(0x9DD0A0, this); }
 	UInt32 unk7C;
 	UInt32 unk80;
 	UInt32 count84;
 
 };
+
+STATIC_ASSERT(offsetof(PathingRequest, bSoftGoalRadius) == 0x9C);
+STATIC_ASSERT(offsetof(PathingSolution, bIncompletePath) == 0x40);
+STATIC_ASSERT(offsetof(DetailedActorPathHandler, fGoalRadiusSqr) == 0xAC);
+STATIC_ASSERT(offsetof(DetailedActorPathHandler, bRotating) == 0xDC);
+STATIC_ASSERT(offsetof(ActorMover, eState) == 0x6C);
+STATIC_ASSERT(offsetof(ActorMover, bStopCurrentMoveAnim) == 0x78);
 
 class PlayerMover : public ActorMover
 {
@@ -645,7 +701,15 @@ public:
 	virtual void		Unk_129(void);
 	virtual void		Unk_12A(void);
 	virtual void		Unk_12B(void);
-	virtual void		Unk_12C(void);
+	// Animation::PlayGroup's action flags
+	enum ActionFlags : UInt32
+	{
+		kActionFlag_Normal			= 0,
+		kActionFlag_ImmediateStart	= 1,
+		kActionFlag_ImmediateLoop	= 2,
+	};
+	// 12C: plays the group on the player's 1st person skeleton too (PlayerCharacter 0x9520F0); a no-op for other actors
+	virtual void		StartAnimOn1stPerson(UInt16 animGroup, ActionFlags flags);
 	virtual void		Unk_12D(void);
 	virtual void		Unk_12E(void);
 	virtual void		Unk_12F(void);
@@ -720,6 +784,16 @@ public:
 		return ThisStdCall<bool>(0x8B7B70, this);
 	}
 
+	bool IsSneaking() const
+	{
+		return ThisStdCall<bool>(0x4997B0, this);
+	}
+
+	bool IsWeaponDrawn() const
+	{
+		return ThisStdCall<bool>(0x8A16D0, this);
+	}
+
 	bool IsFemale() const
 	{
 		return IS_ID(baseForm, TESNPC) && static_cast<TESNPC*>(baseForm)->baseData.IsFemale();
@@ -735,6 +809,12 @@ public:
 	float GetRunSpeedMult() const
 	{
 		return ThisStdCall<float>(0x884EB0, this);
+	}
+
+	// Actor::SetAnimAction: sets the action the actor's process is in and the sequence that plays it.
+	void SetAnimAction(Decoding::AnimAction action, BSAnimGroupSequence* sequence)
+	{
+		ThisStdCall(0x8A73E0, this, action, sequence);
 	}
 
 	void RestartAnims();
@@ -782,6 +862,13 @@ public:
 		kControlFlag_Sneak			= 1 << 6,
 	};
 
+	enum GrabType : UInt32 {
+		kGrabType_None			= 0,
+		kGrabType_Normal		= 1,
+		kGrabType_InventoryDrop	= 2,
+		kGrabType_Telekinesis	= 3,
+	};
+
 	virtual void		Unk_139(void);
 	virtual void		Unk_13A(void);
 
@@ -818,7 +905,7 @@ public:
 	UInt32								unk61C[6];				// 61C
 	void* ptr634;				// 634	bhkMouseSpringAction when there's a grabbed reference
 	TESObjectREFR* grabbedRef;			// 638
-	UInt32								unk63C;					// 63C
+	UInt32								grabType;				// 63C	kGrabType_xxx
 	UInt32								unk640;					// 640
 	float								grabbedWeight;			// 644
 
@@ -931,8 +1018,10 @@ public:
 	bool IsFirstPerson() { return !thirdPersonConsistent; }
 	UInt32 GetMovementFlags() { return actorMover->GetMovementFlags(); }	// 11: IsSwimming, 9: IsSneaking, 8: IsRunning, 7: IsWalking, 0: keep moving
 	bool IsPlayerSwimming() { return (GetMovementFlags()  >> 11) & 1; }
+	UInt32 GetRockItAmmoCount() const { return ThisStdCall<UInt32>(0x969040, this); }
 
-	static PlayerCharacter*	GetSingleton();
+	// The engine's pointer, set when the game creates the player (before any plugin's kMessage_DeferredInit)
+	static PlayerCharacter* GetSingleton() { return *reinterpret_cast<PlayerCharacter**>(0x011DEA3C); }
 	bool SetSkeletonPath(const char* newPath);
 	bool SetSkeletonPath_v1c(const char* newPath);	// Less worse version as used by some modders
 	static void UpdateHead(void);
@@ -945,8 +1034,6 @@ public:
 	NiNode* GetNode(bool bFirstPerson) const;
 };
 STATIC_ASSERT(sizeof(PlayerCharacter) == 0xE50);
-
-extern PlayerCharacter* g_thePlayer;
 
 STATIC_ASSERT(offsetof(PlayerCharacter, ragDollController) == 0x0AC);
 STATIC_ASSERT(offsetof(PlayerCharacter, questObjectiveList) == 0x6BC);

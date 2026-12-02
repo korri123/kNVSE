@@ -51,17 +51,10 @@ jobs:
       - name: Package Artifacts
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
-
-          Compress-Archive `
-            -Path nvse_plugin_example\Release\kNVSE.dll, nvse_plugin_example\Release\kNVSE.pdb `
-            -DestinationPath artifacts\kNVSE-Release-${{ env.artifact_timestamp }}.zip `
-            -Force
-
-          Compress-Archive `
-            -Path nvse_plugin_example\Debug\kNVSE.dll, nvse_plugin_example\Debug\kNVSE.pdb `
-            -DestinationPath artifacts\kNVSE-Debug-${{ env.artifact_timestamp }}.zip `
-            -Force
+          # Laid out like the game's Data folder (NVSE\Plugins, menus): scripts\package.ps1
+          foreach ($config in 'Release', 'Debug') {
+            scripts\package.ps1 -Configuration $config -Output "artifacts\kNVSE-$config-${{ env.artifact_timestamp }}.zip"
+          }
 
       - name: Publish Zipped Artifacts
         uses: actions/upload-artifact@v4

@@ -44,45 +44,14 @@ namespace
         return reinterpret_cast<size_t>(hJIP) + aiAddress - 0x10000000;
     }
     
-    NiAVObject* FindSceneRoot(NiAVObject* base)
-    {
-        static NiFixedString sSceneRoot = "Scene Root";
-        if (base->m_pcName == sSceneRoot)
-            return base;
-        if (base->m_pkParent)
-            return FindSceneRoot(base->m_pkParent);
-        return nullptr;
-    }
-    
-    void RemoveObjectFromController(NiAVObject* base, NiAVObject* obj)
-    {
-        if (auto* controller = base->GetController(NiMultiTargetTransformController::ms_RTTI))
-        {
-            auto* transCon = static_cast<NiMultiTargetTransformController*>(controller);
-            transCon->RemoveNodeRecurse(obj);
-        }
-    }
-    
-    void ResetSceneGraph(NiAVObject* base)
-    {
-        if (auto* manager = base->GetController(NiControllerManager::ms_RTTI))
-        {
-            auto* controllerManager = static_cast<NiControllerManager*>(manager);
-            if (controllerManager->m_spObjectPalette)
-                controllerManager->m_spObjectPalette->ResetAndFillFromScenegraph();
-        }
-    }
-    
+    // JIP's ReloadBipedAnim detaches the parts itself instead of using BipedAnim::RemovePart.
     template <UInt32 ReturnAddress>
     void __fastcall DetachChildHook(NiNode* pNode, void*, NiAVObject* pObject)
     {
         auto* addrOfRetn = static_cast<UInt32*>(_AddressOfReturnAddress());
-        auto* sceneRoot = FindSceneRoot(pNode);
-        if (sceneRoot)
-            RemoveObjectFromController(sceneRoot, pObject);
+        if (auto* manager = NiControllerManager::FindForObject(pObject))
+            manager->ForgetObjectRecurse(pObject);
         pNode->DetachChild(pObject);
-        if (sceneRoot)
-            ResetSceneGraph(sceneRoot);
         *addrOfRetn = GetJIPAddress(ReturnAddress);
     }
     
@@ -114,11 +83,12 @@ namespace
         return opcode != 0x66;
     }
     
-    // based on 0x10008EE0
-    // need to invoke jip code that we skip
+    // Based on the JIP function at 0x10008EE0, which JIP calls from its hook at 0x494E19 in Animation::StartGroup. Used for plays
+    // that kNVSE does without StartGroup. JIP keys on the base group (StartGroup's TESAnimGroup::GetType(aeGroup),
+    // [ebp-0x28]). AnimGroupID is a UInt8, so casting a full group ID drops the weapon type and sneak bits.
     void SetAnimGroupEventHook(const AnimData* animData, AnimGroupID animGroupId)
     {
-        if (!hJIP || !IsAnimGroupEventLoaded() || animData == g_thePlayer->firstPersonAnimData)
+        if (!hJIP || !IsAnimGroupEventLoaded() || animData == PlayerCharacter::GetSingleton()->firstPersonAnimData)
             return;
         struct EventCallbackScripts
         {

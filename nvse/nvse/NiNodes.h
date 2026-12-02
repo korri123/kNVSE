@@ -649,7 +649,10 @@ public:
 	UInt16				m_usMaxSize;		// 016 - size ok
 	// 018
 
-	void SetName(const char* newName);
+	void SetName(const NiFixedString& name)
+	{
+		ThisStdCall(0xA5B950, this, &name);
+	}
 
 	bool AddExtraData(NiExtraData* extraData)
 	{
@@ -1492,6 +1495,22 @@ struct NiQuatTransform
 		return m_kTranslate;
 	}
 
+	// NiQuatTransform::HierApply: converts kChild from relative to this transform into relative to this one's parent
+	NiQuatTransform HierApply(const NiQuatTransform& kChild) const
+	{
+		NiQuatTransform kResult;
+		ThisStdCall<NiQuatTransform*>(0xA38830, this, &kResult, &kChild);
+		return kResult;
+	}
+
+	// NiQuatTransform::HierInvert
+	NiQuatTransform HierInvert() const
+	{
+		NiQuatTransform kResult;
+		ThisStdCall(0xA386A0, this, &kResult);
+		return kResult;
+	}
+
 	NiQuatTransform operator*(const NiQuatTransform& kTransform) const
 	{
 		NiQuatTransform kDest;
@@ -1965,7 +1984,7 @@ public:
 	float m_fDestFrame;
 	NiControllerSequence* m_pkPartnerSequence;
 	NiFixedString m_kAccumRootName;
-	UInt32 m_pkAccumRoot;
+	NiAVObject* m_pkAccumRoot;
 	UInt32 m_spDeprecatedStringPalette; // deprecated string palette
 	UInt16 usCurAnimNIdx;
 	BSAnimNote* spAnimNotes;
@@ -1979,7 +1998,7 @@ public:
 
 	virtual bool Deactivate(float fEaseOutTime, bool bTransition);
 	bool Deactivate_(float fEaseOutTime, bool bTransition);
-	bool DeactivateNoReset(float fEaseOutTime, bool bTransition);
+	bool DeactivateNoReset(float fEaseOutTime, bool bTransition, float fTime);
 	
 	void ResetSequence()
 	{
@@ -1995,7 +2014,7 @@ public:
 
 	bool Activate(float fEaseInTime, bool bTransition);
 	
-	bool ActivateNoReset(float fEaseInTime, bool bTransition);
+	bool ActivateNoReset(float fEaseInTime, bool bTransition, float fTime);
 
 	NiControllerManager* GetOwner() const
 	{
@@ -2040,7 +2059,26 @@ public:
 		return m_fLastTime;
 	}
 
-	float FindCorrespondingMorphFrame(NiControllerSequence* pkTargetSequence, float fTime) const;
+	// Returns the time the sequence was at in its last update, or its begin key time if it is about to start over
+	// (m_fOffset is unset until the first update, and m_fLastScaledTime still holds the previous play's value).
+	float GetSequenceTime() const
+	{
+		if (m_fOffset == -NI_INFINITY || m_fLastScaledTime == -NI_INFINITY)
+			return m_fBeginKeyTime;
+		return m_fLastScaledTime;
+	}
+
+	// Returns the time in this sequence's cycle that corresponds to pkSourceSequence's fSourceTime (unscaled: its owner
+	// time plus offset) at the m: keys both sequences have.
+	float FindCorrespondingMorphFrame(NiControllerSequence* pkSourceSequence, float fSourceTime) const;
+
+	// Stops taking the time from m_pkPartnerSequence and continues on this sequence's own clock from where it is.
+	// A morph source, or a movement switch at m: keys, follows its destination's cycle through the partner.
+	// fTime is the owner's animation time of the last or next evaluation, or NAN if unknown (the time then continues
+	// from the offset the sequence had before it followed).
+	void StopFollowingPartner(float fTime);
+	// Calls StopFollowingPartner for every sequence of the owner that follows this one.
+	void ReleaseFollowers(float fTime) const;
 
 	void SetInterpsWeightAndTime(float fWeight, float fEaseSpinner, float fTime);
 
@@ -2234,7 +2272,6 @@ public:
 
 	void ComputeNormalizedWeights();
 	void ComputeNormalizedWeights(const std::vector<std::pair<InterpArrayItem*, kBlendInterpItem*>>& items);
-	void ComputeNormalizedWeightsHighPriorityDominant();
 
 	void ClearWeightSums()
 	{
@@ -2378,6 +2415,12 @@ public:
 	bool m_bReset;
 
 	bool BlendValues(float fTime, NiObjectNET* pkInterpTarget, NiQuatTransform& kValue);
+
+	// NiBlendAccumTransformInterpolator::CalculateValue: computes the item's delta since its last update
+	void CalculateValue(UInt8 ucIndex, float fTime, NiObjectNET* pkInterpTarget)
+	{
+		ThisStdCall(0xA39F60, this, ucIndex, fTime, pkInterpTarget);
+	}
 };
 
 class NiBlendTransformInterpolator : public NiBlendInterpolator
@@ -2415,8 +2458,9 @@ public:
 	bool BlendValues(float fTime, NiObjectNET* pkInterpTarget,
 					 NiQuatTransform& kValue);
 
+	// kComputedRotate receives the rotation of the computed weights before blend smoothing is applied (FireDirection).
 	bool BlendValuesFixFloatingPointError(float fTime, NiObjectNET* pkInterpTarget,
-		NiQuatTransform& kValue);
+		NiQuatTransform& kValue, NiQuaternion& kComputedRotate);
 
 	bool _Update(float fTime, NiObjectNET* pkInterpTarget, NiQuatTransform& kValue);
 
@@ -2454,6 +2498,8 @@ public:
 	UInt16 m_usNumInterps;
 
 	void _Update(float fTime, bool bSelective);
+	void UpdateHooked(NiUpdateData* pkUpdateData);
+	void UpdateTarget(unsigned short usIndex, float fTime);
 
 	std::span<NiAVObject*> GetTargets() const
 	{
@@ -2965,6 +3011,11 @@ public:
 	{
 		ThisStdCall(0xA6E960, this);
 	}
+
+	void SetAVObject(const NiFixedString& name, NiAVObject* object)
+	{
+		ThisStdCall(0xA2EE40, this, &name, object);
+	}
 };
 
 
@@ -3003,7 +3054,7 @@ public:
 	bool DeactivateSequence(NiControllerSequence* pkSequence, float fEaseOutTime);
 	bool AddSequence(NiControllerSequence* pkSequence, const NiFixedString& kName, bool bStoreTargets)
 	{
-		return ThisStdCall(0xA2F0C0, this, pkSequence, &kName, bStoreTargets);
+		return ThisStdCall<bool>(0xA2F0C0, this, pkSequence, &kName, bStoreTargets);
 	}
 
 	void DeactivateAll(float fEaseOutTime = 0.0f)
@@ -3045,11 +3096,27 @@ public:
 		return nullptr;
 	}
 
-	NiAVObject* GetTarget(NiInterpController* controller, const NiControllerSequence::IDTag& idTag);
+	// Returns the node that kItem's blend interpolator animates: its slot in the multi-target controller while that is the
+	// scene's, else the palette entry.
+	NiAVObject* GetTarget(const NiControllerSequence::InterpArrayItem& kItem, const NiControllerSequence::IDTag& idTag);
 
 	NiDefaultAVObjectPalette* GetObjectPalette() const;
 	
 	NiMultiTargetTransformController* GetMultiTargetTransformController() const;
+
+	// Whether controller is on the palette scene's controller list (ReloadTargets takes the old multi-target one off it).
+	bool IsSceneController(const NiTimeController* controller) const;
+
+	// Returns the manager whose scene object is an ancestor of object (the nearest one that is its palette's scene), or null.
+	static NiControllerManager* FindForObject(const NiAVObject* object);
+
+	// Drops the palette entries and multi-target controller targets that point into object's subtree. Call before the
+	// subtree leaves the scene graph; the engine only rebuilds both in Animation::ReloadTargets.
+	void ForgetObjectRecurse(NiAVObject* object) const;
+
+	// ForgetObjectRecurse for the biped parts of this manager's scene whose detach is queued (see nihooks.cpp). For
+	// Animation::ReloadTargets, after it refilled the palette.
+	void ForgetQueuedBipedParts() const;
 };
 static_assert(sizeof(NiControllerManager) == 0x7C);
 
@@ -3067,13 +3134,29 @@ enum eAnimSequence
 	kSequence_Death = 0x14,
 };
 
+// ANIM_GROUP_ACTION_TYPE: what Animation::Update does at a group's action keys (Hit, Attach, Eject, ...).
+enum AnimGroupActionType : UInt32
+{
+	kAnimGroupActionType_StartStop = 0x0,
+	kAnimGroupActionType_Loop = 0x1,
+	kAnimGroupActionType_SpecialIdleLoop = 0x2,
+	kAnimGroupActionType_Equip = 0x3,
+	kAnimGroupActionType_Unequip = 0x4,
+	kAnimGroupActionType_Attack = 0x5,
+	kAnimGroupActionType_AttackPower = 0x6,
+	kAnimGroupActionType_AttackThrow = 0x7,
+	kAnimGroupActionType_AttackMine = 0x8,
+	kAnimGroupActionType_AttackSpin = 0x9,
+	kAnimGroupActionType_LoopingReload = 0xA,
+};
+
 struct AnimGroupInfo
 {
 	const char* name;
 	bool supportsVariants;
 	UInt8 pad[3];
 	UInt32 sequenceType;
-	UInt32 keyType;
+	AnimGroupActionType actionType;
 	UInt32 unk10;
 	UInt32 unk14[4];
 };

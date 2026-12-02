@@ -998,6 +998,7 @@ public:
         bool            a_bForceReplace = false
     )
     {
+        m_bChangesMade = true;
         return AddEntry(a_pSection, a_pKey, a_pValue, a_pComment, a_bForceReplace, true);
     }
 
@@ -2230,6 +2231,8 @@ CSimpleIniTempl<SI_CHAR, SI_STRLESS, SI_CONVERTER>::SetDoubleValue(
 {
     // use SetValue to create sections
     if (!a_pSection || !a_pKey) return SI_FAIL;
+
+    m_bChangesMade = true;
 
     // convert to an ASCII string
     char szInput[64];

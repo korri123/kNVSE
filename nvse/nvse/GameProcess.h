@@ -165,6 +165,18 @@ struct AnimData
 		ThisStdCall(0x496080, this, seqID, blendAmount);
 	}
 
+	// Animation::GetCurrentSequence
+	BSAnimGroupSequence* GetCurrentSequence(eAnimSequence sequenceId) const
+	{
+		return ThisStdCall<BSAnimGroupSequence*>(0x491040, this, sequenceId);
+	}
+
+	// Animation::PlayGroup
+	BSAnimGroupSequence* PlayGroup(UInt16 groupId, int flags, int loopCount, eAnimSequence sequenceId)
+	{
+		return ThisStdCall<BSAnimGroupSequence*>(0x494740, this, groupId, flags, loopCount, sequenceId);
+	}
+
 	bool Refresh(bool storeTargets)
 	{
 		return ThisStdCall<bool>(0x499240, this, storeTargets);
@@ -194,6 +206,24 @@ struct AnimData
 	void ReloadTargets(bool abReload = true)
 	{
 		ThisStdCall(0x499240, this, abReload);
+	}
+
+	// Animation::BlendOut
+	void BlendOut(eAnimSequence sequenceId, bool bChar)
+	{
+		ThisStdCall(0x4994F0, this, sequenceId, bChar);
+	}
+
+	// Animation::GetDelta: the actor's movement in this update (the accum root's translation delta)
+	bool GetDelta(NiPoint3* delta, TESObjectREFR* ref, bool bRotation, bool bNoHeight)
+	{
+		return ThisStdCall<bool>(0x494390, this, delta, ref, bRotation, bNoHeight);
+	}
+
+	// Animation::ShouldBeMoving
+	bool ShouldBeMoving()
+	{
+		return ThisStdCall<bool>(0x495BE0, this);
 	}
 };
 STATIC_ASSERT(sizeof(AnimData) == 0x13C);
@@ -238,6 +268,12 @@ public:
 		}
 
 		bool HasWeaponMod(WeaponModFlags mod) const;
+
+		// ItemChange::HasWeaponMod: true if an attached mod has this effect (TESObjectWEAP::kWeaponModEffect_*)
+		bool HasModEffect(UInt32 effect) const
+		{
+			return ThisStdCall<bool>(0x4BDA70, this, effect);
+		}
 
 		float GetShotTime() const
 		{
@@ -581,7 +617,7 @@ public:
 	virtual void	Unk_12C();
 	virtual void	Unk_12D();
 	virtual void	Unk_12E();
-	virtual void	Unk_12F();
+	virtual UInt32	GetSitSleepState();
 	virtual void	Unk_130();
 	virtual void	Unk_131();
 	virtual void	Unk_132();

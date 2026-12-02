@@ -1,0 +1,379 @@
+<!-- kNVSE's menu: Settings > kNVSE in the start and pause menu (knvse_menu.cpp). Laid out as the game's menus are, from
+the game's prefabs, so that it looks like them under an interface mod too: two lists framed like the container
+menu's (knvse_pane.xml), the pages as tabs in the left list's headline, the start menu's font and color, and its
+Defaults and Back where the start menu has them (knvse_button.xml).
+One look per state everywhere: the selected row of a list is boxed and filled (the game's list highlight), what is
+under the cursor gets the box alone, what is off or not in effect is dimmed. Every tile needs a name (an unnamed one
+crashes the game's parser).
+The code finds the tiles by name (each a direct child of the one before it in the path), fills the lists with rows
+from the Row template and sets the traits _selected, _selectable, _dim, _checkable, _check_column (the text leaves
+room for a check box), _check (0 off, 1 on, 2 partly), _arrows (1 left / right around the value, 2 up / down) and
+_indent on them, _active on the tabs, and on the menu where its fonts have their letters (_letters_left, _caps_middle
+and the same of the buttons). -->
+<menu name="kNVSEMenu">
+	<class> &kNVSEMenu; </class>
+	<stackingtype> &no_click_past; </stackingtype>
+	<menufade> 0.15 </menufade>
+	<explorefade> 0.15 </explorefade>
+	<locus> &true; </locus>
+	<visible> &true; </visible>
+	<!-- the start menu's color (the HUD's under most interface mods): the code says which -->
+	<systemcolor> &kNVSEMenuColor; </systemcolor>
+	<x> 0 </x>
+	<y> 0 </y>
+	<width> <copy src="screen()" trait="width"/> </width>
+	<height> <copy src="screen()" trait="height"/> </height>
+	<!-- the font of the lists: the start menu's. Its texts are placed by their letters, which begin _letters_left
+	right of a text's x and have the middle of their capitals _caps_middle below its y: the code sets both from the
+	font's letters, as interface mods have other fonts there and no fixed offset (the game's prefabs have some per
+	font) is right for them all -->
+	<_font> 7 </_font>
+	<_letters_left> 0 </_letters_left>
+	<_caps_middle> 0 </_caps_middle>
+	<!-- the same for Back and Defaults: the font of the start menu's Back, which the code says. It is another under
+	an interface mod whose start menu has its buttons in a font of their own (DarNified UI) -->
+	<_button_font> &kNVSEMenuButtonFont; </_button_font>
+	<_button_letters_left> 0 </_button_letters_left>
+	<_button_caps_middle> 0 </_button_caps_middle>
+
+	<!-- behind the lists and the description, through which the start menu still shows: the background of the game's
+	boxed menus (the container menu's, the message box's), solid_black.dds, as dark as the one the start menu has
+	behind its own settings (fuzzy.dds, container_background in start_menu.xml). Not that one: 256 texels with 14
+	levels of alpha show as bands at this size. In black: the texture is dark green, for Fallout 3's interface.
+	Its edges fade over 4 % of its width and 15 % of its height: it is that much higher than what it is behind, which
+	makes it the screen's height, and wider by more, for a margin.
+	The only tile behind the lists: tiles of one depth are drawn in an order that changes with what else the menu
+	shows -->
+	<image name="Background">
+		<filename> Interface\Shared\Background\solid_black.dds </filename>
+		<zoom> &scale; </zoom>
+		<systemcolor> &nosystemcolor; </systemcolor>
+		<red> 0 </red> <green> 0 </green> <blue> 0 </blue>
+		<alpha> 222 </alpha>
+		<depth> 1 </depth>
+		<_content_height> <copy src="sibling(Frame)" trait="height"/> <add src="sibling(Frame)" trait="_below"/> </_content_height>
+		<x> <copy src="sibling(Frame)" trait="x"/> <sub> 110 </sub> </x>
+		<y> <copy src="sibling(Frame)" trait="y"/> <sub> <copy src="me()" trait="_content_height"/> <mul> 0.22 </mul> </sub> </y>
+		<width> <copy src="sibling(Frame)" trait="width"/> <add> 220 </add> </width>
+		<height> <copy src="me()" trait="_content_height"/> <mul> 1.44 </mul> </height>
+	</image>
+
+	<!-- the start menu's Back and Defaults (main_back_button, main_defaults_button in start_menu.xml) with the game's
+	strings: the code hides the start menu's own Back, and puts these (_x, _y) exactly where the start menu has its
+	own, which is elsewhere under an interface mod. Here where the game's start menu has them. Escape closes the menu
+	too -->
+	<hotrect name="Back">
+		<id> 7 </id>
+		<include src="knvse\knvse_button.xml"/>
+		<depth> 3 </depth>
+		<string> &-sBack; </string>
+		<clicksound> UIMenuCancel </clicksound>
+		<width> 150 </width>
+		<_horbuf> 30 </_horbuf>
+		<_right> 1 </_right>
+		<_active> 1 </_active>
+		<_font> <copy src="kNVSEMenu" trait="_button_font"/> </_font>
+		<_letters_left> <copy src="kNVSEMenu" trait="_button_letters_left"/> </_letters_left>
+		<_caps_middle> <copy src="kNVSEMenu" trait="_button_caps_middle"/> </_caps_middle>
+		<!-- the middle of the start menu's capitals is 28 above the bottom -->
+		<_x> <copy src="screen()" trait="width"/> <sub> <copy src="screen()" trait="cropx"/> <mul> 2 </mul> </sub> </_x>
+		<_y>
+			<copy src="screen()" trait="height"/> <sub> <copy src="screen()" trait="cropy"/> <mul> 2 </mul> </sub>
+			<sub> 28 </sub> <sub> <copy src="me()" trait="height"/> <div> 2 </div> </sub>
+		</_y>
+	</hotrect>
+	<hotrect name="Defaults">
+		<id> 6 </id>
+		<include src="knvse\knvse_button.xml"/>
+		<depth> 3 </depth>
+		<string> &-sDefaults; </string>
+		<clicksound> UIMenuOK </clicksound>
+		<width> 150 </width>
+		<_horbuf> 30 </_horbuf>
+		<_right> 1 </_right>
+		<_active> 1 </_active>
+		<_font> <copy src="kNVSEMenu" trait="_button_font"/> </_font>
+		<_letters_left> <copy src="kNVSEMenu" trait="_button_letters_left"/> </_letters_left>
+		<_caps_middle> <copy src="kNVSEMenu" trait="_button_caps_middle"/> </_caps_middle>
+		<_x> <copy src="sibling(Back)" trait="_x"/> </_x>
+		<_y> <copy src="sibling(Back)" trait="_y"/> <sub> 47 </sub> </_y>
+	</hotrect>
+
+	<!-- the lists, with as many rows as the start menu's settings show, and the description (_below): in the middle of
+	the screen, as the start menu's settings and other mods' are. That is over the start menu's Settings list, which
+	the code hides -->
+	<rect name="Frame">
+		<locus> &true; </locus>
+		<depth> 2 </depth>
+		<_below> 130 </_below>
+		<width> <copy src="screen()" trait="width"/> <sub> 100 </sub> <min> 1160 </min> </width>
+		<height> 540 </height>
+		<x> <copy src="screen()" trait="width"/> <sub src="me()" trait="width"/> <div> 2 </div> </x>
+		<y> <copy src="screen()" trait="height"/> <sub src="me()" trait="height"/> <sub src="me()" trait="_below"/> <div> 2 </div> </y>
+
+		<!-- what the right list is about; its headline has the pages -->
+		<hotrect name="LeftPane">
+			<id> 4 </id>
+			<wheelable> &true; </wheelable>
+			<width> 480 </width>
+			<height> <copy src="parent()" trait="height"/> </height>
+			<include src="knvse\knvse_pane.xml"/>
+			<_head_gap> <copy src="child(Tab1)" trait="x"/> <add src="child(Tab1)" trait="width"/> <sub> 18 </sub> </_head_gap>
+			<_foot_gap> <copy src="child(Filter)" trait="width"/> <add> 20 </add> </_foot_gap>
+
+			<!-- the pages: buttons on the headline, the one shown _active. The headline's two parts end at their boxes,
+			which a box under the cursor must not be drawn over -->
+			<hotrect name="Tab0">
+				<id> 10 </id>
+				<include src="knvse\knvse_button.xml"/>
+				<clicksound> UIMenuPrevNext </clicksound>
+				<_horbuf> 20 </_horbuf>
+				<_x> 18 </_x>
+				<_y> <copy src="sibling(HeadLine)" trait="height"/> <sub src="me()" trait="height"/> <div> 2 </div> </_y>
+			</hotrect>
+			<hotrect name="Tab1">
+				<id> 11 </id>
+				<include src="knvse\knvse_button.xml"/>
+				<clicksound> UIMenuPrevNext </clicksound>
+				<_horbuf> 20 </_horbuf>
+				<_x> <copy src="sibling(Tab0)" trait="x"/> <add src="sibling(Tab0)" trait="width"/> </_x>
+				<_y> <copy src="sibling(Tab0)" trait="_y"/> </_y>
+			</hotrect>
+
+			<!-- what was typed, on the footer -->
+			<text name="Filter">
+				<font> <copy src="kNVSEMenu" trait="_font"/> </font>
+				<_dim> 1 </_dim>
+				<x> <copy> 28 </copy> <sub src="kNVSEMenu" trait="_letters_left"/> </x>
+				<y>
+					<copy src="sibling(FootLine)" trait="height"/> <div> 2 </div> <add src="sibling(FootLine)" trait="y"/>
+					<sub src="kNVSEMenu" trait="_caps_middle"/>
+				</y>
+				<alpha> <copy> 255 </copy> <sub> <copy src="me()" trait="_dim"/> <mul> 128 </mul> </sub> </alpha>
+			</text>
+		</hotrect>
+
+		<!-- its headline names what is selected on the left -->
+		<hotrect name="RightPane">
+			<id> 5 </id>
+			<wheelable> &true; </wheelable>
+			<x> 520 </x>
+			<width> <copy src="parent()" trait="width"/> <sub src="me()" trait="x"/> </width>
+			<height> <copy src="parent()" trait="height"/> </height>
+			<include src="knvse\knvse_pane.xml"/>
+			<!-- the code hides an empty title (an empty text has a width) -->
+			<_head_gap>
+				<copy src="child(Title)" trait="width"/> <add> 20 </add>
+				<onlyif src="child(Title)" trait="visible"/>
+			</_head_gap>
+
+			<text name="Title">
+				<font> <copy src="kNVSEMenu" trait="_font"/> </font>
+				<x> <copy> 28 </copy> <sub src="kNVSEMenu" trait="_letters_left"/> </x>
+				<y> <copy src="sibling(HeadLine)" trait="height"/> <div> 2 </div> <sub src="kNVSEMenu" trait="_caps_middle"/> </y>
+			</text>
+		</hotrect>
+	</rect>
+
+	<!-- about the row selected or under the cursor: below the lists, beside the buttons -->
+	<text name="Description">
+		<font> 3 </font>
+		<depth> 3 </depth>
+		<x> <copy src="sibling(Frame)" trait="x"/> <add> 8 </add> </x>
+		<y> <copy src="sibling(Frame)" trait="y"/> <add src="sibling(Frame)" trait="height"/> <add> 32 </add> </y>
+		<wrapwidth>
+			<copy src="sibling(Back)" trait="x"/> <sub src="me()" trait="x"/> <sub> 40 </sub>
+			<min> <copy src="sibling(Frame)" trait="width"/> <sub> 16 </sub> </min>
+		</wrapwidth>
+		<wraplines> 3 </wraplines>
+	</text>
+
+	<!-- a row of the lists -->
+	<template name="Row">
+		<hotrect name="Row">
+			<locus> &true; </locus>
+			<target> <copy src="me()" trait="_selectable"/> </target>
+			<clicksound> UIMenuFocus </clicksound>
+			<_selected> 0 </_selected>
+			<_selectable> 1 </_selectable>
+			<_dim> 0 </_dim>
+			<_checkable> 0 </_checkable>
+			<_check_column> 0 </_check_column>
+			<_check> 0 </_check>
+			<_arrows> 0 </_arrows>
+			<_indent> 0 </_indent>
+			<!-- the cursor is on the row or on one of its controls -->
+			<_hot>
+				<copy src="me()" trait="mouseover"/>
+				<add src="child(Check)" trait="mouseover"/>
+				<add src="child(Less)" trait="mouseover"/>
+				<add src="child(More)" trait="mouseover"/>
+				<gt> 0 </gt>
+			</_hot>
+			<!-- arrows: on the selected row, and those around a value under the cursor too. A row that moves leaves the
+			cursor on its neighbor, whose arrows must not be there to be clicked next -->
+			<_arrows_shown>
+				<copy src="me()" trait="_hot"/> <onlyif> <copy src="me()" trait="_arrows"/> <eq> 1 </eq> </onlyif>
+				<add src="me()" trait="_selected"/>
+				<gt> 0 </gt>
+				<and src="me()" trait="_arrows"/>
+			</_arrows_shown>
+			<!-- up and down arrows lie down -->
+			<_arrow_width> <copy> 12 </copy> <add> <copy src="me()" trait="_arrows"/> <eq> 2 </eq> <mul> 12 </mul> </add> </_arrow_width>
+			<_arrow_height> <copy> 24 </copy> <sub> <copy src="me()" trait="_arrows"/> <eq> 2 </eq> <mul> 12 </mul> </sub> </_arrow_height>
+			<width> <copy src="parent()" trait="width"/> </width>
+			<height> 39 </height>
+
+			<!-- the highlight of the game's lists (lb_highlight_box in list_box.xml): its box, filled on the selected row -->
+			<hotrect name="Box">
+				<include src="box.xml"/>
+				<target> &false; </target>
+				<visible> <copy src="parent()" trait="_selected"/> <add src="parent()" trait="_hot"/> <gt> 0 </gt> </visible>
+				<_line_alpha> <copy> 128 </copy> <add> <copy src="parent()" trait="_selected"/> <mul> 127 </mul> </add> </_line_alpha>
+				<_fill_alpha> <copy src="parent()" trait="_selected"/> <mul> 40 </mul> </_fill_alpha>
+			</hotrect>
+
+			<!-- the check box of the map and inventory (square.dds): empty when off, filled when on, half filled when
+			partly. The atlas has the square in the top left 19 of its 31 texels with a 3-texel outline (vanilla and
+			Vanilla UI Plus alike): 30 units make it 18.4, placed so that it is centered on the row. The fill is drawn
+			inside it rather than with square_filled.dds, which Vanilla UI Plus' atlas has 2 texels to the right; it
+			overlaps the outline by a third of a unit rather than leave a gap. A click anywhere on the row toggles it,
+			except on a row with arrows, which is clicked to select it: there the box alone does -->
+			<hotrect name="Check">
+				<locus> &true; </locus>
+				<id> 104 </id>
+				<target> <copy src="parent()" trait="_checkable"/> </target>
+				<visible> <copy src="parent()" trait="_checkable"/> </visible>
+				<clicksound> UIMenuOK </clicksound>
+				<_x> <copy src="parent()" trait="_indent"/> <mul> 26 </mul> <add> 10 </add> </_x>
+				<_y> <copy src="parent()" trait="height"/> <sub> 18.4 </sub> <div> 2 </div> </_y>
+				<width>
+					<copy src="parent()" trait="width"/> <onlyifnot src="parent()" trait="_arrows"/>
+					<add> <copy src="me()" trait="_x"/> <add> 26 </add> <onlyif src="parent()" trait="_arrows"/> </add>
+				</width>
+				<height> <copy src="parent()" trait="height"/> </height>
+				<image name="Box">
+					<filename> square.dds </filename>
+					<texatlas> Interface\InterfaceShared.tai </texatlas>
+					<x> <copy src="parent()" trait="_x"/> </x>
+					<y> <copy src="parent()" trait="_y"/> </y>
+					<width> 30 </width>
+					<height> 30 </height>
+				</image>
+				<image name="Fill">
+					<filename> solid.dds </filename>
+					<texatlas> Interface\InterfaceShared.tai </texatlas>
+					<visible> <copy src="grandparent()" trait="_check"/> <gt> 0 </gt> </visible>
+					<x> <copy src="parent()" trait="_x"/> <add> 2.5 </add> </x>
+					<y> <copy src="parent()" trait="_y"/> <add> 2.5 </add> </y>
+					<width> 13.4 </width>
+					<height> 13.4 </height>
+					<alpha>
+						<copy> 220 </copy> <onlyif> <copy src="grandparent()" trait="_check"/> <eq> 1 </eq> </onlyif>
+						<add> <copy> 100 </copy> <onlyif> <copy src="grandparent()" trait="_check"/> <eq> 2 </eq> </onlyif> </add>
+					</alpha>
+				</image>
+			</hotrect>
+
+			<text name="Text">
+				<font> <copy src="kNVSEMenu" trait="_font"/> </font>
+				<x>
+					<copy src="parent()" trait="_indent"/> <mul> 26 </mul> <add> 10 </add>
+					<add> <copy src="parent()" trait="_check_column"/> <mul> 30 </mul> </add>
+					<sub src="kNVSEMenu" trait="_letters_left"/>
+				</x>
+				<y> <copy src="parent()" trait="height"/> <div> 2 </div> <sub src="kNVSEMenu" trait="_caps_middle"/> </y>
+				<!-- up to the value, or the left arrow -->
+				<wrapwidth>
+					<copy src="parent()" trait="width"/> <sub src="me()" trait="x"/> <sub> 8 </sub>
+					<sub>
+						<copy src="sibling(Value)" trait="width"/> <add> 12 </add>
+						<onlyif src="sibling(Value)" trait="visible"/>
+					</sub>
+					<onlyifnot src="parent()" trait="_arrows"/>
+					<add>
+						<copy src="sibling(Less)" trait="x"/> <sub src="me()" trait="x"/> <sub> 8 </sub>
+						<onlyif src="parent()" trait="_arrows"/>
+					</add>
+				</wrapwidth>
+				<wraplines> 1 </wraplines>
+				<alpha> <copy> 255 </copy> <sub> <copy src="parent()" trait="_dim"/> <mul> 128 </mul> </sub> </alpha>
+			</text>
+
+			<!-- right aligned; between left / right arrows centered in a column, so the arrows stay put as the value
+			changes; a value wider than the column pushes the left arrow out -->
+			<text name="Value">
+				<font> <copy src="kNVSEMenu" trait="_font"/> </font>
+				<justify>
+					<copy> &center; </copy> <onlyif> <copy src="parent()" trait="_arrows"/> <eq> 1 </eq> </onlyif>
+					<add> <copy> &right; </copy> <onlyifnot> <copy src="parent()" trait="_arrows"/> <eq> 1 </eq> </onlyifnot> </add>
+				</justify>
+				<x>
+					<copy src="parent()" trait="width"/> <sub> 12 </sub>
+					<sub> <copy> 88 </copy> <onlyif> <copy src="parent()" trait="_arrows"/> <eq> 1 </eq> </onlyif> </sub>
+					<sub src="kNVSEMenu" trait="_letters_left"/>
+				</x>
+				<y> <copy src="parent()" trait="height"/> <div> 2 </div> <sub src="kNVSEMenu" trait="_caps_middle"/> </y>
+				<alpha> <copy> 255 </copy> <sub> <copy src="parent()" trait="_dim"/> <mul> 128 </mul> </sub> </alpha>
+			</text>
+
+			<!-- the arrows of the game's scroll bars -->
+			<hotrect name="Less">
+				<locus> &true; </locus>
+				<id> 102 </id>
+				<target> <copy src="parent()" trait="_arrows_shown"/> </target>
+				<visible> <copy src="parent()" trait="_arrows_shown"/> </visible>
+				<clicksound> UIMenuPrevNext </clicksound>
+				<width> 30 </width>
+				<height> <copy src="parent()" trait="height"/> </height>
+				<x>
+					<copy src="parent()" trait="width"/> <sub> 192 </sub>
+					<min>
+						<copy src="sibling(Value)" trait="x"/> <sub> <copy src="sibling(Value)" trait="width"/> <div> 2 </div> </sub>
+						<sub> 36 </sub>
+					</min>
+					<onlyif> <copy src="parent()" trait="_arrows"/> <eq> 1 </eq> </onlyif>
+					<add>
+						<copy src="parent()" trait="width"/> <sub> 68 </sub>
+						<onlyif> <copy src="parent()" trait="_arrows"/> <eq> 2 </eq> </onlyif>
+					</add>
+				</x>
+				<image name="Arrow">
+					<filename> <copy src="grandparent()" trait="_arrows"/> <copy src="me()" trait="_Filename_"/> </filename>
+					<_Filename_0> arrow_left.dds </_Filename_0>
+					<_Filename_1> arrow_left.dds </_Filename_1>
+					<_Filename_2> arrow_up.dds </_Filename_2>
+					<texatlas> Interface\InterfaceShared.tai </texatlas>
+					<width> <copy src="grandparent()" trait="_arrow_width"/> </width>
+					<height> <copy src="grandparent()" trait="_arrow_height"/> </height>
+					<x> <copy src="parent()" trait="width"/> <sub src="me()" trait="width"/> <div> 2 </div> </x>
+					<y> <copy src="parent()" trait="height"/> <sub src="me()" trait="height"/> <div> 2 </div> </y>
+					<alpha> <copy> 128 </copy> <add> <copy src="parent()" trait="mouseover"/> <mul> 127 </mul> </add> </alpha>
+				</image>
+			</hotrect>
+
+			<hotrect name="More">
+				<locus> &true; </locus>
+				<id> 103 </id>
+				<target> <copy src="parent()" trait="_arrows_shown"/> </target>
+				<visible> <copy src="parent()" trait="_arrows_shown"/> </visible>
+				<clicksound> UIMenuPrevNext </clicksound>
+				<width> 30 </width>
+				<height> <copy src="parent()" trait="height"/> </height>
+				<x> <copy src="parent()" trait="width"/> <sub> 38 </sub> </x>
+				<image name="Arrow">
+					<filename> <copy src="grandparent()" trait="_arrows"/> <copy src="me()" trait="_Filename_"/> </filename>
+					<_Filename_0> arrow_right.dds </_Filename_0>
+					<_Filename_1> arrow_right.dds </_Filename_1>
+					<_Filename_2> arrow_down.dds </_Filename_2>
+					<texatlas> Interface\InterfaceShared.tai </texatlas>
+					<width> <copy src="grandparent()" trait="_arrow_width"/> </width>
+					<height> <copy src="grandparent()" trait="_arrow_height"/> </height>
+					<x> <copy src="parent()" trait="width"/> <sub src="me()" trait="width"/> <div> 2 </div> </x>
+					<y> <copy src="parent()" trait="height"/> <sub src="me()" trait="height"/> <div> 2 </div> </y>
+					<alpha> <copy> 128 </copy> <add> <copy src="parent()" trait="mouseover"/> <mul> 127 </mul> </add> </alpha>
+				</image>
+			</hotrect>
+		</hotrect>
+	</template>
+</menu>

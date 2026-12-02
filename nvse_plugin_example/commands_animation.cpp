@@ -24,7 +24,10 @@
 
 #include "additive_anims.h"
 #include "anim_fixes.h"
+#include "anim_switch.h"
 #include "blend_fixes.h"
+#include "text_keys.h"
+#include "transition_anims.h"
 #include "nihooks.h"
 #include "NiNodes.h"
 #include "NiObjects.h"
@@ -35,22 +38,15 @@
 
 std::span<AnimGroupInfo> g_animGroupInfos = { reinterpret_cast<AnimGroupInfo*>(0x11977D8), 245 };
 
-AnimOverrideMap g_animGroupThirdPersonMap;
-AnimOverrideMap g_animGroupFirstPersonMap;
-
-
-// mod index map
-AnimOverrideMap g_animGroupModIdxThirdPersonMap;
-AnimOverrideMap g_animGroupModIdxFirstPersonMap;
-
 AnimData* GetAnimDataForPov(UInt32 playerPov, Actor* actor)
 {
-	if (actor == g_thePlayer && playerPov)
+	auto* player = PlayerCharacter::GetSingleton();
+	if (actor == player && playerPov)
 	{
 		if (playerPov == 1)
-			return g_thePlayer->baseProcess->GetAnimData();
+			return player->baseProcess->GetAnimData();
 		if (playerPov == 2)
-			return g_thePlayer->firstPersonAnimData;
+			return player->firstPersonAnimData;
 		return nullptr;
 	}
 	return actor->GetAnimation();
@@ -97,13 +93,6 @@ bool Cmd_ForceStopIdle_Execute(COMMAND_ARGS)
 	return true;
 }
 
-GameAnimMap* CreateGameAnimMap(UInt32 bucketSize)
-{
-	// see 0x48F9F1
-	auto* alloc = static_cast<GameAnimMap*>(FormHeap_Allocate(0x10));
-	return GameFuncs::NiTPointerMap_Init(alloc, bucketSize);
-}
-
 BSAnimGroupSequence* GetGameAnimation(AnimData* animData, UInt16 groupID)
 {
 	auto* seqBase = animData->mapAnimSequenceBase->Lookup(groupID);
@@ -114,702 +103,143 @@ BSAnimGroupSequence* GetGameAnimation(AnimData* animData, UInt16 groupID)
 	return nullptr;
 }
 
+// Returns the KF's own sequence as loaded. Every Animation's clone of it is made from this sequence and shares its
+// text keys. Used by script commands that modify it. The KF is pinned for the session, because the changes would be
+// lost once the last Animation that uses it is destroyed.
 BSAnimGroupSequence* GetAnimationByPath(const char* path)
 {
-	const auto* kfModel = ModelLoader::LoadKFModel(path);
+	const auto* kfModel = KFLoader::Pin(AddStringToPool(ToLower(path)).data());
 	return kfModel ? kfModel->controllerSequence : nullptr;
 }
 
-// intentional const char*, anim paths are pooled and their pointers remain consistent throughout lifetime
-std::unordered_map<std::pair<const char*, AnimData*>, BSAnimationContext, pair_hash, pair_equal> g_cachedAnimMap;
-
-
-#if _DEBUG
-NiTPointerMap_t<const char*, NiAVObject*>::Entry entry;
-#endif
-
-/*
- * BSAnimGroupSequence ref count is 3 after LoadAnimation; it has the following references:
- * - The AnimSequenceBase
- * - The KFModel
- * - The NiControllerManager sequence list
- * After a call to DeleteAnimSequence it will be reduced to 1, only KFModel reference persists and is reused next time
- * when LoadAnimation is called.
- */
-std::shared_mutex g_loadCustomAnimationMutex;
-
+// Called from Animation::~Animation. Removes the text key tracking of its sequences. The actor is not used, because the
+// Animation of a deleted reference is destroyed after its actor was freed (by the garbage collector on the main
+// thread), so animData->actor no longer points at an actor.
 void HandleOnAnimDataDelete(AnimData* animData)
 {
-	const auto actorId = animData->actor ? animData->actor->refID : 0;
-	if (actorId)
-	{
-		std::unique_lock lock(g_animTimeMutex);
-		std::erase_if(g_timeTrackedAnims, _L(auto& p, p.second->actorId == actorId));
-		std::erase_if(g_burstFireQueue, _L(auto& p, p.actorId == actorId));
-	}
-	
-	{
-		std::unique_lock lock(g_pollConditionMutex);
-		std::erase_if(g_timeTrackedGroups, _L(auto & iter, iter.second->animData == animData));
-	}
-	
-	{
-		std::unique_lock lock(g_loadCustomAnimationMutex);
-		std::erase_if(g_cachedAnimMap, _L(auto& p, p.first.second == animData));
-	}
-}
-
-thread_local GameAnimMap* s_customMap = nullptr;
-
-std::optional<BSAnimationContext> LoadCustomAnimation(std::string_view path, AnimData* animData)
-{
-	const auto key = std::make_pair(path.data(), animData);
-	{
-		std::shared_lock lock(g_loadCustomAnimationMutex);
-		if (const auto iter = g_cachedAnimMap.find(key); iter != g_cachedAnimMap.end())
-		{
-			return iter->second;
-		}
-	}
-
-	const auto tryCreateAnimation = [&]() -> std::optional<BSAnimationContext>
-	{
-		auto* kfModel = ModelLoader::LoadKFModel(path.data());
-		if (kfModel && kfModel->animGroup && animData)
-		{
-			const auto groupId = kfModel->animGroup->groupID;
-
-			if (auto* base = animData->mapAnimSequenceBase->Lookup(groupId))
-			{
-				// fix memory leak, can't previous anim in map since it might be blending
-				auto* anim = base->GetSequenceByIndex(-1);
-				if (anim && _stricmp(anim->m_kName, path.data()) == 0)
-					return BSAnimationContext(anim, base);
-				GameFuncs::NiTPointerMap_RemoveKey(animData->mapAnimSequenceBase, groupId);
-			}
-			const auto oldMovementQueuedGroupId = animData->queuedGroupIDs[kSequence_Movement];
-			if (GameFuncs::LoadAnimation(animData, kfModel, false))
-			{
-				if (animData->queuedGroupIDs[kSequence_Movement] != oldMovementQueuedGroupId)
-					// hack fix for hack fix at 0x4946D2
-					animData->queuedGroupIDs[kSequence_Movement] = oldMovementQueuedGroupId;
-				if (auto* base = animData->mapAnimSequenceBase->Lookup(groupId))
-				{
-					BSAnimGroupSequence* anim;
-					if (base && ((anim = base->GetSequenceByIndex(-1))))
-					{
-						auto iter = g_cachedAnimMap.emplace(key, BSAnimationContext(anim, base));
-						return iter.first->second;
-					}
-					ERROR_LOG("Map returned null anim " + std::string(path));
-				}
-				else
-					ERROR_LOG("Failed to lookup anim " + std::string(path));
-			}
-			else
-				ERROR_LOG(FormatString("Failed to load anim %s for anim data of actor %X", path.data(), animData->actor->refID));
-		}
-		else
-			ERROR_LOG("Failed to load KF Model " + std::string(path));
-		return std::nullopt;
-	};
-
-	std::unique_lock lock(g_loadCustomAnimationMutex);
-	auto* defaultMap = animData->mapAnimSequenceBase;
-
-	if (!s_customMap)
-		s_customMap = CreateGameAnimMap(1);
-	
-	animData->mapAnimSequenceBase = s_customMap;
-	const auto result = tryCreateAnimation();
-	animData->mapAnimSequenceBase = defaultMap;
-	s_customMap->Clear();
-	lock.unlock();
-
-	if (result && result->anim)
-		AnimFixes::FixWrongAKeyInRespectEndKey(animData, result->anim);
-	
-	return result;
-}
-
-
-std::optional<BSAnimationContext> LoadCustomAnimation(SavedAnims& animBundle, UInt16 groupId, AnimData* animData)
-{
-	if (const auto* animPath = GetAnimPath(animBundle, groupId, animData))
-	{
-		const auto animCtx = LoadCustomAnimation(animPath->path, animData);
-		if (animCtx)
-			animBundle.linkedSequences.insert(animCtx->anim);
-		return animCtx;
-	}
-	return std::nullopt;
+	// Its sequences are still in its controller manager here and are removed with it.
+	if (g_lastLoopSequence && animData->controllerManager && g_lastLoopSequence->m_pkOwner == animData->controllerManager)
+		g_lastLoopSequence = nullptr;
+	std::unique_lock lock(g_animTimeMutex);
+	std::erase_if(g_timeTrackedAnims, _L(auto& p, p.second->animData == animData));
 }
 
 AnimTime::~AnimTime()
 {
-	Revert3rdPersonAnimTimes(this->respectEndKeyData.anim3rdCounterpart, this->anim);
-	if ((this->trackEndTime || this->isOverlayAdditiveAnim) && this->anim->m_eState != NiControllerSequence::EASEOUT && this->anim->m_eState != NiControllerSequence::TRANSSOURCE)
-	{
-		if (this->trackEndTime && !this->isOverlayAdditiveAnim && AdditiveManager::IsAdditiveSequence(this->anim))
-			// PlayAnimationPath anims
-			AdditiveManager::RemoveAdditiveTransformsFlags(this->anim);
-		const auto easeOutTime = this->anim->GetEaseOutTime();
-		this->anim->Deactivate(easeOutTime, false);
-	}
+	if ((player != Player::ScriptToEnd && player != Player::AdditiveOverlay)
+		|| anim->m_eState == NiControllerSequence::EASEOUT || anim->m_eState == NiControllerSequence::TRANSSOURCE)
+		return;
+	anim->Deactivate(anim->GetEaseOutTime(), false);
 }
-
-// Make sure that Aim, AimUp and AimDown all use the same index
-AnimPath* HandleAimUpDownRandomness(UInt32 animGroupId, std::vector<AnimPath*>& anims)
-{
-	UInt32 baseId;
-	if (const auto animGroupMinor = animGroupId & 0xFF; animGroupMinor >= kAnimGroup_Aim && animGroupMinor <= kAnimGroup_AimISDown && (baseId = kAnimGroup_Aim)
-		|| animGroupMinor >= kAnimGroup_AttackLeft && animGroupMinor <= kAnimGroup_AttackSpin2ISDown && (baseId = kAnimGroup_AttackLeft) 
-		|| animGroupMinor >= kAnimGroup_PlaceMine && animGroupMinor <= kAnimGroup_AttackThrow8ISDown && (baseId = kAnimGroup_PlaceMine))
-	{
-		static unsigned int s_lastRandomId = 0;
-		if ((animGroupMinor - baseId) % 3 == 0 || s_lastRandomId >= anims.size())
-			s_lastRandomId = GetRandomUInt(anims.size());
-
-		return anims.at(s_lastRandomId);
-	}
-	return nullptr;
-}
-
-std::list<BurstFireData> g_burstFireQueue;
 
 TimeTrackedAnimsMap g_timeTrackedAnims;
-TimeTrackedGroupsMap g_timeTrackedGroups;
-
-void EraseTimeTrackedAnim(BSAnimGroupSequence* anim)
-{
-	std::unique_lock lock(g_animTimeMutex);
-	std::erase_if(g_timeTrackedAnims, [anim](const auto& p)
-	{
-		return p.second->anim == anim;
-	});
-}
-
-enum class KeyCheckType
-{
-	KeyEquals, KeyStartsWith
-};
-
-/*
- * 	std::unique_ptr<TimedExecution<Script*>> scriptLineKeys = nullptr;
-	std::unique_ptr<TimedExecution<Script*>> scriptCallKeys = nullptr;
-	std::unique_ptr<TimedExecution<Sound>> soundPaths = nullptr;
- */
-
-std::unordered_map<BSAnimGroupSequence*, TimedExecution<Script*>> g_scriptLineExecutions;
-std::unordered_map<BSAnimGroupSequence*, TimedExecution<Script*>> g_scriptCallExecutions;
-std::unordered_map<BSAnimGroupSequence*, TimedExecution<BSSoundHandle>> g_scriptSoundExecutions;
 std::recursive_mutex g_animTimeMutex;
 
-AnimTime* HandleExtraOperations(AnimData* animData, BSAnimGroupSequence* anim, bool createIfNoKeys)
+AnimTime* HandleExtraOperations(AnimData* animData, BSAnimGroupSequence* anim, AnimTime::Player player)
 {
+	using enum TextKeys::Table::Flag;
 	std::unique_lock lock(g_animTimeMutex);
 	if (!anim)
 		return nullptr;
-	auto applied = false;
-	const auto textKeys = anim->m_spTextKeys->GetKeys();
 	auto* actor = animData->actor;
-	AnimTime* animTimePtr = nullptr;
-	BSAnimGroupSequence* baseAnim = nullptr;
-	const auto getAnimTimeStruct = [&]() -> AnimTime&
+	const auto* keys = TextKeys::Find(*anim);
+	const bool isAttack = anim->animGroup && anim->animGroup->IsAttack();
+	const float time = GetAnimTime(anim);
+	AnimTime* animTime = nullptr;
+	const auto track = [&]() -> AnimTime&
 	{
-		if (!animTimePtr)
+		if (!animTime)
 		{
-			const auto iter = g_timeTrackedAnims.emplace(anim, std::make_unique<AnimTime>(actor, anim));
-			animTimePtr = iter.first->second.get();
+			auto& entry = g_timeTrackedAnims[anim];
+			if (!entry)
+				entry = std::make_unique<AnimTime>(actor, animData, anim);
+			animTime = entry.get();
 		}
-		return *animTimePtr;
-	};
-	const auto createTimedExecution = [&]<typename T>(std::unordered_map<BSAnimGroupSequence*, T>& map)
-	{
-		if (!baseAnim)
-		{
-			// idle anims are destroyed after they are done playing, so we can't rely on their pointers being the same in the map
-			auto* kfModel = ModelLoader::LoadKFModel(anim->m_kName.CStr());
-			if (kfModel)
-				baseAnim = kfModel->controllerSequence;
-			else
-				ERROR_LOG("Failed to load kf model in HandleExtraOperations for " + std::string(anim->m_kName.CStr()));
-		}
-		auto* key = baseAnim ? baseAnim : anim;
-		const auto iter = map.emplace(key, T());
-		auto* timedExecution = &iter.first->second;
-		const bool uninitialized = iter.second;
-		return std::make_pair(timedExecution, uninitialized);
-	};
-	const auto hasKey = [&](const std::initializer_list<const char*> keyTexts, KeyCheckType type = KeyCheckType::KeyEquals, float* time = nullptr)
-	{
-		auto iter = textKeys.end();
-		for (const char* keyText : keyTexts)
-		{
-			switch (type)
-			{
-			case KeyCheckType::KeyEquals:
-				iter = ra::find_if(textKeys, _L(NiTextKey &key, _stricmp(key.m_kText.CStr(), keyText) == 0));
-				break;
-			case KeyCheckType::KeyStartsWith:
-				iter = ra::find_if(textKeys, _L(NiTextKey &key, StartsWith(key.m_kText.CStr(), keyText)));
-				break;
-			}
-			if (iter != textKeys.end())
-				break;
-		}
-		if (iter != textKeys.end())
-		{
-			applied = true;
-			if (time)
-				*time = iter->m_fTime;
-			return true;
-		}
-		
-		return false;
+		return *animTime;
 	};
 
-	if (anim->animGroup && anim->animGroup->IsAttack() && hasKey({"burstFire"}))
+	if (keys)
 	{
-		std::vector<NiTextKey*> hitKeys;
-		std::vector<NiTextKey*> ejectKeys;
-		const auto parseForKeys = [&](const char* keyName, std::vector<NiTextKey*>& keys)
+		auto* thePlayer = PlayerCharacter::GetSingleton();
+		if (keys->NeedsTracking(isAttack))
+			track();
+		if (keys->Has(kRespectEndKey) && animData == thePlayer->firstPersonAnimData && anim->animGroup)
 		{
-			bool skippedFirst = false;
-			for (auto& key : textKeys)
-			{
-				if (_stricmp(key.m_kText.CStr(), keyName) == 0)
-				{
-					if (!skippedFirst)
-					{
-						// engine handles first key
-						skippedFirst = true;
-						continue;
-					}
-					keys.push_back(&key);
-				}
-			}
-		};
-		parseForKeys("hit", hitKeys);
-		parseForKeys("eject", ejectKeys);
-		if (!hitKeys.empty() || !ejectKeys.empty())
+			auto& entry = track();
+			// Reset so that it is looked up again: the 3rd person sequence of this play.
+			entry.respectEndKeyData = {};
+			entry.respectEndKey = true;
+		}
+		const auto baseGroupID = anim->animGroup ? anim->animGroup->GetBaseGroupID() : kAnimGroup_Invalid;
+		// DecreaseAttackTimer reads it for the player only, and another actor's sequence would replace the player's.
+		if (keys->Has(kInterruptLoop) && (baseGroupID == kAnimGroup_AttackLoop || baseGroupID == kAnimGroup_AttackLoopIS)
+			&& actor == thePlayer)
 		{
-			g_burstFireQueue.emplace_back(animData == g_thePlayer->firstPersonAnimData, anim, 0, std::move(hitKeys), 0.0,false, -FLT_MAX, animData->actor->refID, std::move(ejectKeys), 0, false);
+			// IS allowed so that anims can finish after releasing LMB (handled in hook)
+			if (animData == thePlayer->firstPersonAnimData)
+				thePlayer->baseProcess->GetAnimData()->groupIDs[kSequence_Weapon] = kAnimGroup_AttackLoopIS;
+			g_lastLoopSequence = anim;
+			g_startedAnimation = true;
+		}
+		if (keys->Has(kNoBlend))
+			animData->noBlend120 = true;
+		if (keys->Has(kScriptCall))
+			track().scriptCalls = keys->scriptCalls.CreateContext(time);
+		if (keys->Has(kSoundPath))
+		{
+			auto& entry = track();
+			const auto is3D = animData != thePlayer->firstPersonAnimData;
+			entry.sounds.clear();
+			for (const auto& path : keys->soundPaths)
+				entry.sounds.emplace_back(path, is3D);
+			entry.soundKeys = keys->soundKeys.CreateContext(time);
+		}
+		if (keys->Has(kBlendToReloadLoop))
+			LoopingReloadPauseFix::Add(anim->m_kName.Str());
+		if (keys->Has(kScriptLine))
+			track().scriptLines = keys->scriptLines.CreateContext(time);
+		if (keys->Has(kAllowAttack))
+		{
+			auto& entry = track();
+			entry.allowAttack = true;
+			entry.allowAttackTime = keys->allowAttackTime;
 		}
 	}
-	const auto hasRespectEndKey = hasKey({"respectEndKey", "respectTextKeys"});
-	if (animData == g_thePlayer->firstPersonAnimData && anim->animGroup && hasRespectEndKey)
+	const bool ammoKeysAct = AmmoKeys::OnSequenceStart(animData, anim);
+	if (keys && !keys->ammoKeys.items.empty())
 	{
-		auto& animTime = getAnimTimeStruct();
-		auto& respectEndKeyData = animTime.respectEndKeyData;
-		respectEndKeyData.povState = POVSwitchState::NotSet;
-		animTime.respectEndKey = true;
+		auto& entry = track();
+		entry.ammoKeys = keys->ammoKeys.CreateContext(time);
+		entry.ammoKeysAct = ammoKeysAct;
 	}
-	const auto baseGroupID = anim->animGroup ? anim->animGroup->GetBaseGroupID() : kAnimGroup_Invalid;
-
-	if (hasKey({"interruptLoop"}) && (baseGroupID == kAnimGroup_AttackLoop || baseGroupID == kAnimGroup_AttackLoopIS))
+	if (keys && isAttack && !keys->burstKeys.items.empty())
 	{
-		// IS allowed so that anims can finish after releasing LMB (handled in hook)
-		// *reinterpret_cast<UInt8*>(g_animationHookContext.groupID) = kAnimGroup_AttackLoopIS;
-		if (animData == g_thePlayer->firstPersonAnimData)
-		{
-			g_thePlayer->baseProcess->GetAnimData()->groupIDs[kSequence_Weapon] = kAnimGroup_AttackLoopIS;
-		}
-		g_lastLoopSequence = anim;
-		g_startedAnimation = true;
+		auto& entry = track();
+		entry.burstKeys = keys->burstKeys.CreateContext(time);
+		BurstFire::Start(actor, entry.burst);
 	}
-	if (hasKey({"noBlend"}))
-	{
-		animData->noBlend120 = true;
-	}
-	if (hasKey({"Script:"}, KeyCheckType::KeyStartsWith))
-	{
-		auto [scriptCallKeys, uninitialized] = createTimedExecution(g_scriptCallExecutions);
-		if (uninitialized)
-		{
-			*scriptCallKeys = TimedExecution<Script*>(textKeys, [&](const char* key, Script*& result)
-			{
-				if (!StartsWith(key, "Script:"))
-					return false;
-				const auto edid = GetTextAfterColon(key);
-				if (edid.empty())
-					return false;
-				auto* form = GetFormByID(edid.data());
-				if (!form || !IS_ID(form, Script))
-				{
-					ERROR_LOG(FormatString("Text key contains invalid script %s", edid.data()));
-					return false;
-				}
-				result = static_cast<Script*>(form);
-				return true;
-			});
-		}
-		auto& animTime = getAnimTimeStruct();
-		animTime.scriptCalls = scriptCallKeys->CreateContext(GetAnimTime(anim));
-	}
-	if (hasKey({"SoundPath:"}, KeyCheckType::KeyStartsWith))
-	{
-		auto& animTime = getAnimTimeStruct();
-
-		animTime.soundPathsBase = TimedExecution<Sounds>(textKeys, [&](const char* key, Sounds& result)
-		{
-			const auto sound = Sounds::FromTextKey(animData, key);
-			if (!sound)
-				return false;
-			result = *sound;
-			return true;
-		});
-		animTime.soundPaths = animTime.soundPathsBase->CreateContext(GetAnimTime(anim));
-	}
-	if (hasKey({"blendToReloadLoop"}))
-	{
-		LoopingReloadPauseFix::g_reloadStartBlendFixes.insert(anim->m_kName.CStr());
-	}
-	if (hasKey({"scriptLine:" }, KeyCheckType::KeyStartsWith))
-	{
-		auto& animTime = getAnimTimeStruct();
-		auto [scriptLineKeys, uninitialized] = createTimedExecution(g_scriptLineExecutions);
-		if (uninitialized)
-		{
-			*scriptLineKeys = TimedExecution<Script*>(textKeys, [&](const char* key, Script*& result)
-			{
-				if (!StartsWith(key, "scriptLine:"))
-					return false;
-				static std::unordered_map<const char*, Script*> s_scriptLines;
-				auto& cached = s_scriptLines[key]; // by pointer value
-				if (cached)
-				{
-					result = cached;
-					return true;
-				}
-				const auto line = std::string(GetTextAfterColon(key));
-				if (line.empty())
-					return false;
-				auto formattedLine = ReplaceAll(line, "%R", "\r\n");
-				formattedLine = ReplaceAll(formattedLine, "%r", "\r\n");
-				result = Script::CompileFromText(formattedLine, "ScriptLineKey");
-				if (!result)
-				{
-					ERROR_LOG("Failed to compile script in scriptLine key: " + line + " for anim " + std::string(anim->m_kName.CStr()));
-					return false;
-				}
-				cached = result;
-				return true;
-			});
-		}
-		animTime.scriptLines = scriptLineKeys->CreateContext(GetAnimTime(anim));
-	}
-	float time;
-	if (hasKey({"allowAttack"}, KeyCheckType::KeyEquals, &time))
-	{
-		auto& animTime = getAnimTimeStruct();
-		animTime.allowAttack = true;
-		animTime.allowAttackTime = time;
-	}
+	// The spawn:/despawn: keys were recorded when the sequence joined the manager (SpawnKeys::OnSequenceJoin, for the
+	// player's sequences). Apply them here: AnimGroupOverride plays do not ask for an AnimTime when there are no keys.
+	if (SpawnKeys::Has(*anim))
+		track().hasSpawnKeys = true;
 
 	const auto basePath = GetAnimBasePath(anim->m_kName.Str());
-	if (auto iter = g_customAnimGroupPaths.find(basePath); iter != g_customAnimGroupPaths.end())
-	{
-		auto& animTime = getAnimTimeStruct();
-		animTime.hasCustomAnimGroups = true;
-	}
+	if (Overrides::HasCustomGroupPaths(basePath))
+		track().hasCustomAnimGroups = true;
 
-	std::string_view animName(anim->m_kName);
-
+	const std::string_view animName(anim->m_kName);
 	for (const auto& legacyPath : g_pluginSettings.legacyAnimTimePaths)
 	{
 		if (sv::contains_ci(animName, legacyPath))
 		{
-			auto& animTime = getAnimTimeStruct();
-			animTime.useLegacyTime = true;
+			track().useLegacyTime = true;
 			break;
 		}
 	}
-		
-	if (applied || createIfNoKeys)
-	{
-		auto& animTime = getAnimTimeStruct();
-		animTime.actorId = actor->refID;
-		animTime.lastNiTime = -FLT_MAX;
-		animTime.firstPerson = animData == g_thePlayer->firstPersonAnimData;
-		return &animTime;
-	}
-	
-	return nullptr;
-}
-
-std::map<std::pair<FormID, SavedAnims*>, int> g_actorAnimOrderMap;
-
-void FilterPartialReloads(std::vector<AnimPath*>& candidates, Actor* actor)
-{
-	const auto didPartialReload = OnReloadHandler::GetLastReloadForActor(actor) == ReloadType::Partial;
-	
-	candidates = candidates | std::views::filter([=](const auto& animPath) {
-		return animPath->partialReload == didPartialReload;
-	}) | std::ranges::to<std::vector>();
-}
-
-void FilterAmmoSwaps(std::vector<AnimPath*>& candidates, Actor* actor)
-{
-	const auto didAmmoSwap = OnReloadHandler::GetLastReloadForActor(actor) == ReloadType::AmmoSwap;
-	
-	candidates = candidates | std::views::filter([=](const auto& animPath)
-	{
-		return animPath->isAmmoSwap == didAmmoSwap;
-	}) | std::ranges::to<std::vector<AnimPath*>>();
-}
-
-std::optional<AnimationResult> PickAnimation(AnimOverrideStruct& overrides, UInt16 groupId, AnimData* animData)
-{
-	if (const auto stacksIter = overrides.stacks.find(groupId); stacksIter != overrides.stacks.end())
-	{
-		auto& animStacks = stacksIter->second;
-		auto* actor = animData->actor;
-		
-		auto& stack = animStacks.anims;
-		for (auto& ctx : ra::reverse_view(stack))
-		{
-			if (!ctx->MatchesConditions(actor) || ctx->disabled)
-				continue;
-			const auto initAnimTime = [&](SavedAnims* savedAnims)
-			{
-				std::unique_lock lock(g_pollConditionMutex);
-				auto& animTime = g_timeTrackedGroups[std::make_pair(savedAnims, animData)];
-				if (!animTime)
-					animTime = std::make_unique<SavedAnimsTime>();
-				animTime->conditionScript = *savedAnims->conditionScript;
-				animTime->groupId = groupId;
-				animTime->actorId = animData->actor->refID;
-				animTime->animData = animData;
-			};
-			if (!ctx->loaded)
-				ctx->Load();
-			if (ctx->conditionScript)
-			{
-				if (ctx->pollCondition)
-					initAnimTime(ctx.get()); // init'd here so conditions can activate despite not being overridden
-				NVSEArrayVarInterface::Element result;
-				if (!CallFunction(*ctx->conditionScript, actor, nullptr, &result) || result.GetNumber() == 0.0)
-					continue;
-			}
-			if (!ctx->anims.empty())
-			{
-				return AnimationResult(ctx.get());
-			}
-		}
-	}
-	return std::nullopt;
-}
-
-std::optional<AnimationResult> GetAnimationFromMap(AnimOverrideMap& map, UInt32 id, FullAnimGroupID animGroupId, AnimData* animData)
-{
-	if (const auto mapIter = map.find(id); mapIter != map.end())
-	{
-		return PickAnimation(mapIter->second, animGroupId, animData);
-	}
-	return std::nullopt;
-}
-
-AnimOverrideMap& GetMap(bool firstPerson)
-{
-	return firstPerson ? g_animGroupFirstPersonMap : g_animGroupThirdPersonMap;
-}
-
-AnimOverrideMap& GetModIndexMap(bool firstPerson)
-{
-	return firstPerson ? g_animGroupModIdxFirstPersonMap : g_animGroupModIdxThirdPersonMap;
-}
-
-// preserve randomization of variants
-thread_local AnimPathCache g_animPathFrameCache;
-
-AnimPath* GetAnimPath(SavedAnims& ctx, UInt16 groupId, AnimData* animData)
-{
-	const auto cacheKey = std::make_pair(&ctx, animData);
-	AnimPath** cachePtr = nullptr;
-	const auto useCache = g_isThreadCacheEnabled;
-	if (useCache)
-	{
-		const auto [result, isNew] = g_animPathFrameCache.emplace(cacheKey, nullptr);
-		if (!isNew)
-			return result->second;
-		cachePtr = &result->second;
-	}
-
-	if (!ctx.loaded)
-		ctx.Load();
-		
-	Actor* actor = animData->actor;
-	
-	const auto getAnimPath = [&]() -> AnimPath*
-	{
-		if (ctx.anims.size() == 1) [[likely]]
-			return ctx.anims[0].get();
-		auto candidates = ctx.anims 
-            | std::views::transform([](const auto& anim) { return anim.get(); }) 
-            | std::ranges::to<std::vector<AnimPath*>>();
-
-		if (groupId == kAnimGroup_DynamicIdle || groupId == kAnimGroup_SpecialIdle)
-		{
-			auto* dynamicIdle = animData->mapAnimSequenceBase->Lookup(groupId);
-			BSAnimGroupSequence* idleAnimQueued;
-			if (dynamicIdle && ((idleAnimQueued = dynamicIdle->GetSequenceByIndex(-1))))
-			{
-				// handle pip boy dynamic idles
-				const auto queuedFileStem = sv::get_file_stem(idleAnimQueued->m_kName.CStr());
-				candidates = candidates | std::views::filter([=](const auto& animPath)
-				{
-					const auto candidateFileStem = sv::get_file_stem(animPath->path);
-					return sv::equals_ci(candidateFileStem, queuedFileStem);
-				}) | std::ranges::to<std::vector<AnimPath*>>();
-			}
-		}
-		const auto baseGroupId = static_cast<AnimGroupID>(groupId);
-		if (ctx.hasStartAnim)
-		{
-			const auto* groupInfo = GetGroupInfo(baseGroupId);
-			auto* anim = animData->animSequence[groupInfo->sequenceType];
-			const auto useStartAnim = !anim || !anim->animGroup || anim->animGroup->GetBaseGroupID() != baseGroupId;
-			candidates = candidates | std::views::filter([=](const auto& animPath)
-			{
-				return animPath->isStartAnim == useStartAnim;
-			}) | std::ranges::to<std::vector<AnimPath*>>();
-		}
-		if (IsAnimGroupReload(baseGroupId))
-		{
-			if (ctx.hasAmmoSwap)
-				FilterAmmoSwaps(candidates, actor);
-			if (ctx.hasPartialReload)
-				FilterPartialReloads(candidates, actor);
-		}
-
-		if (candidates.empty())
-			return nullptr;
-		
-		if (candidates.size() == 1)
-			return candidates.front();
-		
-		if (!ctx.hasOrder)
-		{
-			// Make sure that Aim, AimUp and AimDown all use the same index
-			if (auto* path = HandleAimUpDownRandomness(groupId, candidates))
-				return path;
-			// pick random variant
-			return candidates.at(GetRandomUInt(candidates.size()));
-		}
-		
-		// ordered
-		return candidates.at(g_actorAnimOrderMap[std::make_pair(actor->refID, &ctx)]++ % candidates.size());
-	};
-
-	const auto result = getAnimPath();
-	if (useCache)
-		*cachePtr = result;
-	return result;
-}
-
-BSAnimGroupSequence* LoadAnimationPath(const AnimationResult& result, AnimData* animData, UInt16 groupId)
-{
-	auto& animBundle = *result.animBundle;
-	if (const auto animCtx = LoadCustomAnimation(animBundle, groupId, animData))
-	{
-		BSAnimGroupSequence* anim = animCtx->anim;
-		if (!anim)
-			return nullptr;
-		HandleExtraOperations(animData, anim);
-		if (!animBundle.additiveAnimPath.empty())
-		{
-			if (auto* additiveAnim = FindOrLoadAnim(animData, animBundle.additiveAnimPath.data()))
-				AdditiveManager::PlayManagedAdditiveAnim(animData, anim, additiveAnim);
-		}
-		return anim;
-	}
-	return nullptr;
-}
-
-// clear this cache every frame
-thread_local AnimationResultCache g_animationResultCache;
-
-std::shared_mutex g_overrideMapMutex;
-
-std::optional<AnimationResult> GetActorAnimation(FullAnimGroupID animGroupId, AnimData* animData)
-{
-	// wait for file loading to finish
-	if (g_animFileThread.joinable())
-		g_animFileThread.join();
-
-	if (!animData || !animData->actor || !animData->actor->baseProcess)
-		return std::nullopt;
-	const auto cacheKey = std::make_pair(animGroupId, animData);
-	std::optional<AnimationResult>* cachePtr = nullptr;
-	const auto useCache = g_isThreadCacheEnabled;
-	if (useCache)
-	{
-		const auto [result, isNew] = g_animationResultCache.emplace(cacheKey, std::nullopt);
-		if (!isNew)
-			return result->second;
-		cachePtr = &result->second;
-	}
-#if _DEBUG
-	int _debug = 0;
-#endif
-	
-	const auto getActorAnimation = [&](FullAnimGroupID animGroupId) -> std::optional<AnimationResult>
-	{
-		std::shared_lock lock(g_overrideMapMutex);
-		
-		std::optional<AnimationResult> result;
-		std::optional<AnimationResult> modIndexResult;
-		std::vector<UInt32> visitedModIndices;
-
-		const auto firstPerson = animData == g_thePlayer->firstPersonAnimData;
-		auto& map = GetMap(firstPerson);
-		auto* actor = animData->actor;
-		auto& modIndexMap = GetModIndexMap(firstPerson);
-		const auto getFormAnimation = [&](TESForm* form) -> std::optional<AnimationResult>
-		{
-			if (auto lResult = GetAnimationFromMap(map, form->refID, animGroupId, animData))
-				return lResult;
-			// mod index
-			const ModInfo* file = form->GetFile(0);
-			const UInt32 modFormID = file ? file->GetAsFormID() : 0xFF;
-			if (!modIndexResult.has_value() && ra::find(visitedModIndices, modFormID) == visitedModIndices.end())
-			{
-				modIndexResult = GetAnimationFromMap(modIndexMap, modFormID, animGroupId, animData);
-				visitedModIndices.push_back(modFormID);
-			}
-			return std::nullopt;
-		};
-		// actor ref ID
-		if ((result = getFormAnimation(actor)))
-			return result;
-		// weapon form ID
-		if (auto* weaponInfo = actor->baseProcess->GetWeaponInfo(); weaponInfo && weaponInfo->weapon && (result = getFormAnimation(weaponInfo->weapon)))
-			return result;
-		// base form ID
-		if (auto* baseForm = actor->baseForm; baseForm && ((result = getFormAnimation(baseForm))))
-			return result;
-		// race form ID
-		auto* race = actor->GetRace();
-		if (race && ((result = getFormAnimation(race))))
-			return result;
-		// actor base
-		auto* actorBase = actor->GetActorBase();
-		if (actorBase && ((result = getFormAnimation(actorBase))))
-			return result;
-		
-		// mod index (set in getFormAnimation if exists)
-		if (modIndexResult)
-			return modIndexResult;
-		// non-form ID dependent animations (global replacers)
-		if ((result = PickAnimation(modIndexMap[0xFF], animGroupId, animData)))
-			return result;
-		return std::nullopt;
-	};
-	const auto result = getActorAnimation(animGroupId);
-	if (useCache)
-		*cachePtr = result;
-	return result;
+	// A play the engine's groups start again keeps who started it before
+	if (player != AnimTime::Player::Group)
+		track().player = player;
+	return animTime;
 }
 
 std::span<const char*> s_moveTypeNames{ reinterpret_cast<const char**>(0x1197798), 3 };
@@ -845,21 +275,19 @@ std::string_view GetBaseAnimGroupName(const std::string_view name)
 	return oName;
 }
 
-static std::unordered_map<std::string_view, AnimGroupID, CaseInsensitiveHash, CaseInsensitiveEqual> s_animGroupNameToIDMap;
-
-
 AnimGroupID GroupNameToId(std::string_view name)
 {
-	if (const auto iter = s_animGroupNameToIDMap.find(name); iter != s_animGroupNameToIDMap.end())
-		return iter->second;
-	const auto iter = ra::find_if(g_animGroupInfos, _L(AnimGroupInfo& i, sv::equals_ci(i.name, name)));
-	if (iter == g_animGroupInfos.end())
-		return kAnimGroup_Invalid;
-	const auto groupId = iter - g_animGroupInfos.begin();
-	assert(groupId < kAnimGroup_Max);
-	const auto result = static_cast<AnimGroupID>(groupId);
-	s_animGroupNameToIDMap[std::string_view(iter->name)] = result;
-	return result;
+	// Filled once and only read afterwards: file names are resolved on the thread that registers the override files
+	// while KFs load on other threads (AnimFixes).
+	static const auto s_animGroupNameToIDMap = []
+	{
+		std::unordered_map<std::string_view, AnimGroupID, CaseInsensitiveHash, CaseInsensitiveEqual> map;
+		for (auto i = 0u; i < g_animGroupInfos.size(); ++i)
+			map.try_emplace(g_animGroupInfos[i].name, static_cast<AnimGroupID>(i));
+		return map;
+	}();
+	const auto iter = s_animGroupNameToIDMap.find(name);
+	return iter != s_animGroupNameToIDMap.end() ? iter->second : kAnimGroup_Invalid;
 }
 
 AnimGroupID SimpleGroupNameToId(std::string_view name)
@@ -896,8 +324,6 @@ bool TESAnimGroup::IsLoopingReload() const
 	return animGroupId >= kAnimGroup_ReloadW && animGroupId <= kAnimGroup_ReloadZ;
 }
 
-constexpr UInt16 INVALID_FULL_GROUP_ID = 0xFFFF;
-
 UInt16 GetAnimGroupId(std::string_view path)
 {
 	const auto toFullId = [&](UInt8 groupId)
@@ -914,14 +340,16 @@ UInt16 GetAnimGroupId(std::string_view path)
 	if (const auto id = SimpleGroupNameToId(baseName); id != kAnimGroup_Invalid)
 		return toFullId(id);
 	
-	// try to load kf model which is slower but if file name is wrong then we have to fall back
-	if (const auto* kfModel = ModelLoader::LoadKFModel(path.data()))
+	// The file name does not tell, so read the KF, which is slower. The KF is loaded for that alone and given back.
+	auto groupId = Overrides::kInvalidGroupId;
+	if (const auto* kfModel = KFLoader::Acquire(path.data()))
+	{
 		if (kfModel->animGroup)
-			return kfModel->animGroup->groupID;
-	return INVALID_FULL_GROUP_ID;
+			groupId = kfModel->animGroup->groupID;
+		KFLoader::Release(path.data());
+	}
+	return groupId;
 }
-
-AnimGroupPathsMap g_customAnimGroupPaths;
 
 std::string_view GetAnimBasePath(std::string_view path)
 {
@@ -944,175 +372,22 @@ std::string_view ExtractCustomAnimGroupName(std::string_view path)
 	return "";
 }
 
-bool RegisterCustomAnimGroupAnim(std::string_view path)
-{
-	if (!ExtractCustomAnimGroupName(path).empty())
-	{
-		const auto basePath = GetAnimBasePath(path);
-		if (!basePath.empty())
-		{
-			g_customAnimGroupPaths[std::string(basePath)].insert(std::string(path));
-			return true;
-		}
-	}
-	return false;
-}
-
-bool SetOverrideAnimation(AnimOverrideData& data, AnimOverrideMap& map)
-{
-	std::unique_lock lock(g_overrideMapMutex);
-	const auto path = data.path;
-	const auto groupId = GetAnimGroupId(path);
-	if (groupId == INVALID_FULL_GROUP_ID)
-	{
-		ERROR_LOG(FormatString("Failed to resolve file '%s'", path.data()));
-		return false;
-	}
-	auto& animGroupMap = map[data.identifier];
-	auto& stacks = animGroupMap.stacks[groupId];
-
-	auto& stack = stacks.anims;
-	const auto findFn = [&](const std::unique_ptr<SavedAnims>& a)
-	{
-		return ra::any_of(a->anims, _L(const auto& s, sv::equals_ci(path, s->path)));
-	};
-	
-	if (!data.enable)
-	{
-		// remove from stack
-		if (const auto it = ra::find_if(stack, findFn); it != stack.end())
-		{
-			(*it)->disabled = true;
-			return true;
-		}
-		return false;
-	}
-	// check if stack already contains path
-	if (const auto iter = std::ranges::find_if(stack, findFn); iter != stack.end())
-	{
-		auto& existingEntry = **iter;
-		existingEntry.disabled = false;
-		if (data.conditionScript != existingEntry.conditionScript) // hot reload
-		{
-			existingEntry.conditionScript = data.conditionScript;
-			existingEntry.conditionScriptText = data.conditionScriptText;
-		}
-		// move iter to the top of stack
-		std::rotate(iter, std::next(iter), stack.end());
-		return true;
-	}
-
-	if (RegisterCustomAnimGroupAnim(path))
-	{
-		// we do not want to add custom anim group anims to the stack or otherwise they'll play
-		return true;
-	}
-
-	auto folderConditionType = FolderConditionType::None;
-	std::function<bool(const Actor*)> folderCondition;
-	if (sv::contains_ci(path, R"(\mod1\)"))
-	{
-		folderConditionType = FolderConditionType::Mod1;
-		folderCondition = [&](const Actor* actor) { return actor->HasWeaponWithMod(kWeaponMod_Flag1); };
-	}
-	else if (sv::contains_ci(path, R"(\mod2\)"))
-	{
-		folderConditionType = FolderConditionType::Mod2;
-		folderCondition = [&](const Actor* actor) { return actor->HasWeaponWithMod(kWeaponMod_Flag2); };
-	}
-	else if (sv::contains_ci(path, R"(\mod3\)"))
-	{
-		folderConditionType = FolderConditionType::Mod3;
-		folderCondition = [&](const Actor* actor) { return actor->HasWeaponWithMod(kWeaponMod_Flag3); };
-	}
-	else if (sv::contains_ci(path, R"(\hurt\)"))
-	{
-		folderConditionType = FolderConditionType::Hurt;
-		folderCondition = [&](const Actor* actor) { return actor->HasCrippledLegs(); };
-	}
-	else if (sv::contains_ci(path, R"(\human\)"))
-	{
-		folderConditionType = FolderConditionType::Human;
-		folderCondition = [&](const Actor* actor) { return actor == g_thePlayer || IS_ID(actor->baseForm, TESNPC); };
-	}
-	else if (sv::contains_ci(path, R"(\male\)"))
-	{
-		folderConditionType = FolderConditionType::Male;
-		folderCondition = [&](const Actor* actor) { return !actor->IsFemale(); };
-	}
-	else if (sv::contains_ci(path, R"(\female\)"))
-	{
-		folderConditionType = FolderConditionType::Female;
-		folderCondition = [&](const Actor* actor) { return actor->IsFemale(); };
-	}
-	
-	// if not inserted before, treat as variant; else add to stack as separate set
-	auto [_, newItem] = data.groupIdFillSet.emplace(groupId);
-	if (newItem || stack.empty() || folderConditionType != stack.back()->folderConditionType)
-		stack.emplace_back(std::make_unique<SavedAnims>());
-	
-	auto& anims = *stack.back();
-
-	if (const auto stem = sv::get_file_stem(path); sv::ends_with_ci(stem, "_additive"))
-	{
-		anims.additiveAnimPath = path;
-		return true;
-	}
-	
-	anims.anims.emplace_back(std::make_unique<AnimPath>(path));
-	anims.matchBaseGroupId = data.matchBaseGroupId;
-	anims.conditionScript = data.conditionScript;
-	anims.pollCondition = data.pollCondition;
-	anims.conditionScriptText = data.conditionScriptText;
-	anims.folderConditionType = folderConditionType;
-	anims.folderCondition = std::move(folderCondition);
-	
-	return true;
-}
-
-bool OverrideFormAnimation(AnimOverrideData& data, bool firstPerson)
-{
-	auto& map = GetMap(firstPerson);
-	return SetOverrideAnimation(data, map);
-}
-
-bool OverrideModIndexAnimation(AnimOverrideData& data, bool firstPerson)
-{
-	auto& map = GetModIndexMap(firstPerson);
-	return SetOverrideAnimation(data, map);
-}
-
 void PluginOverrideFormAnimation(const TESForm* form, const char* path, bool firstPerson, bool enable, Script* conditionScript, bool pollCondition)
 {
-	AnimOverrideData animOverrideData = {
-		.path = AddStringToPool(path),
+	const Overrides::Source source{
 		.identifier = form->refID,
-		.enable = enable,
+		.isModIndex = false,
 		.conditionScript = conditionScript,
 		.pollCondition = pollCondition,
-		.matchBaseGroupId = false
+		.origin = Overrides::GetOrigin(OverrideOrigin::Kind::Plugin, "plugin"),
 	};
-	OverrideFormAnimation(animOverrideData, firstPerson);
+	const Overrides::File file{ path, firstPerson };
+	Overrides::Register(source, { &file, 1 }, enable);
 }
 
 bool ClearFormAnimations(TESForm* form)
 {
-	std::unique_lock lock(g_overrideMapMutex);
-	bool result = false;
-	for (auto* map : { &g_animGroupFirstPersonMap, &g_animGroupThirdPersonMap })
-	{
-		if (auto iter = map->find(form->refID); iter != map->end())
-		{
-			for (auto& stack : iter->second.stacks | std::views::values)
-			{
-				for (auto& anim : stack.anims)
-				{
-					anim->disabled = true;
-				}
-			}
-		}
-	}
-	return result;
+	return Overrides::DisableForm(form->refID);
 }
 
 float GetAnimMult(const AnimData* animData, UInt8 animGroupID)
@@ -1162,128 +437,6 @@ bool IsAnimGroupMovement(UInt8 animGroupId)
 	return IsAnimGroupMovement(static_cast<AnimGroupID>(animGroupId));
 }
 
-bool WeaponHasNthMod(Decoding::ContChangesEntry* weaponInfo, TESObjectWEAP* weap, UInt32 mod)
-{
-	ExtraDataList* xData = weaponInfo->extendData ? weaponInfo->extendData->GetFirstItem() : NULL;
-	if (!xData) return 0;
-	ExtraWeaponModFlags* xModFlags = GetExtraType((*xData), WeaponModFlags);
-	if (!xModFlags) return 0;
-	UInt8 modFlags = xModFlags->flags, idx = 3;
-	while (idx--) if ((modFlags & (1 << idx)) && (weap->effectMods[idx] == mod)) return 1;
-	return 0;
-}
-
-int GetWeaponInfoClipSize(Actor* actor)
-{
-	auto* weaponInfo = reinterpret_cast<Decoding::ContChangesEntry*>(actor->baseProcess->GetWeaponInfo());
-	auto weap = static_cast<TESObjectWEAP*>(weaponInfo->type);
-	int maxRounds = weap->clipRounds.clipRounds;
-	auto* ammoInfo = actor->baseProcess->GetAmmoInfo();
-	auto* ammo = ammoInfo ? ammoInfo->ammo : nullptr;
-	if (WeaponHasNthMod(weaponInfo, weap, TESObjectWEAP::kWeaponModEffect_IncreaseClipCapacity))
-	{
-		maxRounds += weap->GetModBonuses(TESObjectWEAP::kWeaponModEffect_IncreaseClipCapacity);
-	}
-
-	/*double itemCount = 0;
-	if (ammo && CdeclCall<bool>(0x59D8E0, actor, ammo, 0, &itemCount))
-	{
-		return min(maxRounds, (int)itemCount);
-	}*/
-	
-	return maxRounds;
-}
-
-std::map<ReloadKey, ReloadHandler> g_reloadMap;
-std::shared_mutex g_reloadMapMutex;
-
-std::optional<ReloadKey> GetReloadKey(Actor* actor)
-{
-	if (!actor || !actor->baseProcess)
-		return std::nullopt;
-	const auto* weapon = actor->GetWeaponForm();
-	if (!weapon)
-		return std::nullopt;
-	const auto* ammo = actor->baseProcess->GetAmmoInfo();
-	if (!ammo || !ammo->ammo)
-		return std::nullopt;
-	return ReloadKey{ .actorId = actor->refID };
-}
-
-ReloadType OnReloadHandler::GetLastReloadForActor(Actor* actor)
-{
-	const auto key = GetReloadKey(actor);
-	if (!key)
-		return ReloadType::NonPartial;
-	std::shared_lock lock(g_reloadMapMutex);
-	const auto iter = g_reloadMap.find(*key);
-	if (iter == g_reloadMap.end())
-		return ReloadType::NonPartial;
-	return iter->second.reloadType;
-}
-
-void OnReloadHandler::SetDidReload(Actor* actor, ReloadType reloadType)
-{
-	const auto key = GetReloadKey(actor);
-	if (!key)
-		return;
-	auto* weapon = actor->GetWeaponForm();
-	if (!weapon)
-		return;
-	std::unique_lock lock(g_reloadMapMutex);
-	g_reloadMap.insert_or_assign(*key, ReloadHandler {
-		.isLoopingReload = weapon->HasLoopingReloadAnim(),
-		.reloadType = reloadType
-	});
-}
-
-void OnReloadHandler::Update()
-{
-	std::unique_lock lock(g_reloadMapMutex);
-	for (auto iter = g_reloadMap.begin(); iter != g_reloadMap.end();)
-	{
-		auto* actor = static_cast<Actor*>(LookupFormByRefID(iter->first.actorId));
-		if (!actor || !DYNAMIC_CAST(actor, TESForm, Actor) || !actor->baseProcess)
-		{
-			iter = g_reloadMap.erase(iter);
-			continue;
-		}
-		const auto* animData = actor == g_thePlayer ? g_thePlayer->GetAnimData() : actor->baseProcess->GetAnimData();
-		if (!animData)
-		{
-			iter = g_reloadMap.erase(iter);
-			continue;
-		}
-		auto* weaponAnim = animData->animSequence[kSequence_Weapon];
-		if (!weaponAnim || !weaponAnim->animGroup)
-		{
-			iter = g_reloadMap.erase(iter);
-			continue;
-		}
-		const auto* ammoInfo = actor->baseProcess->GetAmmoInfo();
-		if (!ammoInfo)
-		{
-			iter = g_reloadMap.erase(iter);
-			continue;
-		}
-		if (weaponAnim->animGroup->IsReload() && !iter->second.isLoopingReload)
-		{
-			// if the weapon anim is reload, it has already played
-			iter = g_reloadMap.erase(iter);
-			continue;
-		}
-		if (iter->second.isLoopingReload)
-		{
-			if (ammoInfo->count != 0 && !weaponAnim->animGroup->IsReload()) // reload finished
-			{
-				iter = g_reloadMap.erase(iter);
-				continue;
-			}
-		}
-		++iter;
-	}
-}
-
 float GetTimePassed(AnimData* animData, UInt8 animGroupID)
 {
 	const auto isMenuMode = CdeclCall<bool>(0x702360);
@@ -1315,25 +468,35 @@ ScopedList<char> GetDirectoryAnimPaths(std::string_view path)
 	return FileFinder::FindFiles(searchPath.c_str(), renamePath.c_str(), ARCHIVE_TYPE_MESHES);
 }
 
-template <typename F>
-bool OverrideAnimsFromScript(char* path, const F& overrideAnim)
+// The origin of what a script registers: the script's mod.
+const OverrideOrigin* GetScriptOrigin(Script* script)
 {
+	const char* modName = script ? GetModName(script) : nullptr;
+	return Overrides::GetOrigin(OverrideOrigin::Kind::Script, FormatString("script: %s", modName && *modName ? modName : "console"));
+}
+
+// Registers a file, or the KFs of a folder, as one batch per source. Those of the same group become the variants of one
+// set. Returns the number of files applied.
+size_t OverrideAnimsFromScript(const char* path, std::span<const Overrides::Source> sources, bool firstPerson, bool enable)
+{
+	const auto registerFiles = [&](std::span<const Overrides::File> files)
+	{
+		size_t numFiles = 0;
+		for (const auto& source : sources)
+			numFiles += Overrides::Register(source, files, enable);
+		return numFiles;
+	};
 	const std::string_view pathStr(path);
 	if (!sv::get_file_extension(pathStr).empty()) // single file
-		return overrideAnim(pathStr.data());
-	
-	// directory
-	const auto animPaths = GetDirectoryAnimPaths(pathStr.data());
-
-	if (animPaths.Empty())
-		return false;
-
-	size_t numAnims = 0;
-	for (const auto* animPath : animPaths)
 	{
-		numAnims += overrideAnim(animPath);
+		const Overrides::File file{ pathStr, firstPerson };
+		return registerFiles({ &file, 1 });
 	}
-	return numAnims != 0;
+	const auto animPaths = GetDirectoryAnimPaths(pathStr.data());
+	std::vector<Overrides::File> files;
+	for (const auto* animPath : animPaths)
+		files.push_back({ animPath, firstPerson });
+	return registerFiles(files);
 }
 
 bool Cmd_SetWeaponAnimationPath_Execute(COMMAND_ARGS)
@@ -1353,20 +516,8 @@ bool Cmd_SetWeaponAnimationPath_Execute(COMMAND_ARGS)
 	try
 	{
 		LogScript(scriptObj, weapon, "SetWeaponAnimationPath");
-		const auto overrideAnim = [&](const char* animPath)
-		{
-			const auto pooledPath = AddStringToPool(ToLower(animPath));
-			AnimOverrideData animOverrideData = {
-				.path = pooledPath,
-				.identifier = weapon->refID,
-				.enable = static_cast<bool>(enable),
-				.conditionScript = nullptr,
-				.pollCondition = false,
-				.matchBaseGroupId = false
-			};
-			return OverrideFormAnimation(animOverrideData, firstPerson);
-		};
-		*result = OverrideAnimsFromScript(path, overrideAnim);
+		const Overrides::Source source{ .identifier = weapon->refID, .isModIndex = false, .origin = GetScriptOrigin(scriptObj) };
+		*result = OverrideAnimsFromScript(path, { &source, 1 }, firstPerson, enable) != 0;
 	}
 	catch (std::exception& e)
 	{
@@ -1397,7 +548,7 @@ bool Cmd_SetActorAnimationPath_Execute(COMMAND_ARGS)
 		}
 	}
 	else if (firstPerson) // first person means it can only be the player
-		actor = g_thePlayer;
+		actor = PlayerCharacter::GetSingleton();
 
 	LogScript(scriptObj, actor, "SetActorAnimationPath");
 	
@@ -1408,23 +559,19 @@ bool Cmd_SetActorAnimationPath_Execute(COMMAND_ARGS)
 	}
 	try
 	{
-		AnimOverrideData animOverrideData = {
-			.identifier = actor ? actor->refID : 0xFF,
-			.enable = static_cast<bool>(enable),
+		const Overrides::Source source{
+			.identifier = actor ? actor->refID : Overrides::kEveryone,
+			.isModIndex = !actor,
 			.conditionScript = conditionScript,
 			.pollCondition = static_cast<bool>(pollCondition),
-			.matchBaseGroupId = static_cast<bool>(matchBaseGroupId)
+			.matchBaseGroupId = static_cast<bool>(matchBaseGroupId),
+			.origin = GetScriptOrigin(scriptObj),
 		};
-		*result = OverrideAnimsFromScript(path, [&](const char* animPath)
-		{
-			const auto pooledPath = AddStringToPool(ToLower(animPath));
-			animOverrideData.path = pooledPath;
-			return actor ? OverrideFormAnimation(animOverrideData, static_cast<bool>(firstPerson)) : OverrideModIndexAnimation(animOverrideData, static_cast<bool>(firstPerson));
-		});
+		*result = OverrideAnimsFromScript(path, { &source, 1 }, firstPerson, enable) != 0;
 	}
 	catch (std::exception& e)
 	{
-		ShowRuntimeError(scriptObj, "SetWeaponAnimationPath: %s", e.what());
+		ShowRuntimeError(scriptObj, "SetActorAnimationPath: %s", e.what());
 	}
 	return true;
 }
@@ -1434,7 +581,7 @@ static void QueueScriptAnimOperation(Actor* actor, double* result, Function&& ca
 {
 	const auto currentThreadId = GetCurrentThreadId();
 
-	const auto isPlayerOnMainThread = actor == g_thePlayer && currentThreadId == OSGlobals::GetSingleton()->mainThreadID;
+	const auto isPlayerOnMainThread = actor == PlayerCharacter::GetSingleton() && currentThreadId == OSGlobals::GetSingleton()->mainThreadID;
 	if (isPlayerOnMainThread || !AILinearTaskManager::ShouldQueue3DTask())
 	{
 		*result = callback();
@@ -1449,18 +596,19 @@ AnimData* GetAnimData(Actor* actor, int firstPerson)
 {
 	if (!actor || !actor->baseProcess)
 		return nullptr;
+	auto* player = PlayerCharacter::GetSingleton();
 	switch (firstPerson)
 	{
 	case -1:
-		if (actor != g_thePlayer)
+		if (actor != player)
 			return actor->GetAnimation();
-		return !g_thePlayer->IsThirdPerson() ? g_thePlayer->firstPersonAnimData : g_thePlayer->baseProcess->GetAnimData();
+		return !player->IsThirdPerson() ? player->firstPersonAnimData : player->baseProcess->GetAnimData();
 	case 0:
 		return actor->baseProcess->GetAnimData();
 	case 1:
 	default:
-		if (actor == g_thePlayer)
-			return g_thePlayer->firstPersonAnimData;
+		if (actor == player)
+			return player->firstPersonAnimData;
 		return actor->GetAnimation();
 	}
 }
@@ -1494,7 +642,7 @@ bool Cmd_PlayAnimationPath_Execute(COMMAND_ARGS)
 	QueueScriptAnimOperation(pActor, result, [uiFormId, sPath, bIsFirstPerson]
 	{
 		auto* actor = static_cast<Actor*>(LookupFormByID(uiFormId));
-		if (!actor->IsActor())
+		if (!actor || !actor->IsActor())
 			return 0.0;
 		auto* animData = GetAnimData(actor, bIsFirstPerson);
 		if (!animData)
@@ -1507,14 +655,12 @@ bool Cmd_PlayAnimationPath_Execute(COMMAND_ARGS)
 			const auto easeInTime = anim->GetEaseInTime();
 			if (anim->Activate(0, true, anim->m_fSeqWeight, easeInTime, nullptr, false))
 			{
+				AnimSwitch::Current(animData).Add(anim);
 				ApplyFootIK(actor);
-				if (auto* animTime = HandleExtraOperations(animData, anim, true); animTime && anim->m_eCycleType != NiControllerSequence::LOOP)
-				{
-					animTime->trackEndTime = true;
-					animTime->endIfSequenceTypeChanges = false;
-				}
-				auto* extraData = SequenceExtraDatas::GetOrCreate(anim);
-				extraData->startInReloadTargets = true;
+				// A looping one plays until something deactivates it
+				HandleExtraOperations(animData, anim, anim->m_eCycleType != NiControllerSequence::LOOP ? AnimTime::Player::ScriptToEnd : AnimTime::Player::Script);
+				if (auto* extraData = SequenceExtraDatas::GetOrCreate(anim))
+					extraData->startInReloadTargets = true;
 				return 1.0;
 			}
 		}
@@ -1524,61 +670,46 @@ bool Cmd_PlayAnimationPath_Execute(COMMAND_ARGS)
 	return true;
 }
 
-bool Cmd_kNVSEReset_Execute(COMMAND_ARGS)
+void ReloadOverrideFiles()
 {
+	// The player's animations restart if one of them was an override.
 	bool refresh = false;
-	for (auto& [nameAndAnimData, context] : g_cachedAnimMap)
+	auto* player = PlayerCharacter::GetSingleton();
+	for (auto* animData : { player->firstPersonAnimData, player->baseProcess ? player->baseProcess->GetAnimData() : nullptr })
 	{
-		auto name = NiFixedString(nameAndAnimData.first);
-		auto* animData = nameAndAnimData.second;
-		BSAnimGroupSequence* anim = context.anim;
-
-		auto* manager = animData->controllerManager;
-		bool wasActive = false;
-		if (anim->m_eState != NiControllerSequence::INACTIVE)
+		if (const auto* state = animData ? ActorOverrides::Peek(animData) : nullptr)
 		{
-			wasActive = true;
-			if (anim->animGroup)
-				animData->ClearGroup(anim->animGroup->GetSequenceType(), 0.0);
-			manager->DeactivateSequence(anim, 0.0f);
-			NiUpdateData updateData{};
-			manager->Update(&updateData);
+			refresh |= std::ranges::any_of(state->loaded, [](const ActorOverrides::Loaded& entry)
+			{
+				return entry.sequence->m_eState != NiControllerSequence::INACTIVE;
+			});
 		}
-		const auto seqCount = manager->sequences.EffectiveSize();
-		manager->sequences.Remove(anim);
-		const auto newSeqCount = manager->sequences.EffectiveSize();
-		DebugAssert(newSeqCount == seqCount - 1);
-
-		const auto seqMapCount = manager->m_kSequenceMap.m_uiCount;
-		manager->m_kSequenceMap.RemoveAt(name);
-		DebugAssert(manager->m_kSequenceMap.m_uiCount == seqMapCount - 1);
-		
-		auto* kfMap = ModelLoader::GetSingleton()->kfMap;
-		const auto kfCount = kfMap->GetCount();
-		kfMap->RemoveAt(name);
-		const auto newKfCount = kfMap->GetCount();
-		DebugAssert(newKfCount == kfCount - 1);
-
-		if (wasActive && animData->actor == g_thePlayer)
-			refresh = true;
 	}
-	
-	g_animGroupFirstPersonMap.clear();
-	g_animGroupThirdPersonMap.clear();
-	g_animGroupModIdxFirstPersonMap.clear();
-	g_animGroupModIdxThirdPersonMap.clear();
-	g_scriptSoundExecutions.clear();
-	g_scriptCallExecutions.clear();
-	g_scriptLineExecutions.clear();
-	g_cachedAnimMap.clear();
-	g_timeTrackedAnims.clear();
-	g_timeTrackedGroups.clear();
-	// HandleGarbageCollection();
+	{
+		std::unique_lock lock(g_animTimeMutex);
+		g_timeTrackedAnims.clear();
+		TextKeys::ClearTables();
+	}
+	// Every Animation releases its override sequences and its references to sets, and the KFs lose their last uses.
+	// The sets of script commands and plugins are registered again after the files: their scripts run once per load.
+	auto scriptedSets = Overrides::CollectScriptedSets();
+	Overrides::UnloadAll();
+	KFLoader::ReleaseAll();
+	Overrides::Clear();
 	LoadFileAnimPaths();
+	Overrides::RegisterAgain(scriptedSets);
+	Overrides::CompileConditions();
 
 	if (refresh)
-		g_thePlayer->RestartAnims();
-	
+		player->RestartAnims();
+}
+
+// Registers the override files again (keeping the sets scripts registered) and re-reads every KF from disk when it next
+// plays (for animators: files changed while the game runs). Main thread, from the console. The other threads must not
+// be picking animations.
+bool Cmd_kNVSEReset_Execute(COMMAND_ARGS)
+{
+	ReloadOverrideFiles();
 	if (!IsConsoleMode())
 		Console_Print("kNVSEReset called from a script! This is a DEBUG function that maybe leak memory");
 	return true;
@@ -1606,7 +737,7 @@ bool Cmd_PlayGroupAlt_Execute(COMMAND_ARGS)
 
 bool Cmd_kNVSETest_Execute(COMMAND_ARGS)
 {
-	auto* animData = g_thePlayer->baseProcess->GetAnimData();
+	auto* animData = PlayerCharacter::GetSingleton()->baseProcess->GetAnimData();
 	auto* anim = FindOrLoadAnim(animData, "characters\\_male\\sneak1hpattack8.kf");
 	auto controlledBlocks = anim->GetControlledBlocks();
 	auto idTagArray = anim->GetIDTags();
@@ -1673,7 +804,7 @@ NVSEArrayVarInterface::Array* CreateAnimationObjectArray(BSAnimGroupSequence* an
 		if (const auto* animGroupInfo = anim->animGroup->GetGroupInfo())
 		{
 			builder.Add("sequenceType", animGroupInfo->sequenceType);
-			builder.Add("keyType", animGroupInfo->keyType);
+			builder.Add("keyType", animGroupInfo->actionType);
 			builder.Add("animGroupName", animGroupInfo->name);
 		}
 	}
@@ -1709,15 +840,13 @@ NVSEArrayVarInterface::Array* CreateAnimationObjectArray(BSAnimGroupSequence* an
 std::vector<std::string_view> FindCustomAnimations(AnimData* animData, const UInt16 nearestGroupId)
 {
 	std::vector<std::string_view> result;
-	const auto animationResult = GetActorAnimation(nearestGroupId, animData);
-	if (animationResult && animationResult->animBundle && !animationResult->animBundle->anims.empty())
+	if (const auto* set = Overrides::Find(nearestGroupId, animData))
 	{
-		const auto& animPaths = animationResult->animBundle->anims;
-		for (const auto& animPath : animPaths)
+		for (const auto& animPath : set->anims)
 		{
-			result.push_back(animPath->path);
+			if (set->IsFileEnabled(animPath))
+				result.push_back(animPath.path);
 		}
-
 	}
 	return result;
 }
@@ -1736,16 +865,17 @@ BSAnimGroupSequence* FindActiveAnimationByPath(AnimData* animData, const char* p
 BSAnimGroupSequence* FindActiveAnimationForActor(Actor* actor, const char* path, POVSwitchState pov = POVSwitchState::NotSet)
 {
 	AnimData* animData = nullptr;
-	if ((actor == g_thePlayer && g_thePlayer->IsFirstPerson() && pov == POVSwitchState::NotSet) || (pov == POVSwitchState::POV1st && actor == g_thePlayer))
-		animData = g_thePlayer->firstPersonAnimData;
+	auto* player = PlayerCharacter::GetSingleton();
+	if ((actor == player && player->IsFirstPerson() && pov == POVSwitchState::NotSet) || (pov == POVSwitchState::POV1st && actor == player))
+		animData = player->firstPersonAnimData;
 	else if (actor->baseProcess)
 		animData = actor->baseProcess->GetAnimData();
 	if (!animData)
 		return nullptr;
 	auto* anim = FindActiveAnimationByPath(animData, path);
-	if (!anim && actor == g_thePlayer)
+	if (!anim && actor == player)
 	{
-		auto* otherAnimData = g_thePlayer->IsFirstPerson() ? g_thePlayer->baseProcess->GetAnimData() : g_thePlayer->firstPersonAnimData;
+		auto* otherAnimData = player->IsFirstPerson() ? player->baseProcess->GetAnimData() : player->firstPersonAnimData;
 		anim = FindActiveAnimationByPath(otherAnimData, path);
 	}
 	return anim;
@@ -1781,10 +911,7 @@ BSAnimGroupSequence* FindOrLoadAnim(AnimData* animData, const char* path)
 	if (auto* anim = animData->controllerManager->m_kSequenceMap.Lookup(path))
 		return static_cast<BSAnimGroupSequence*>(anim);
 	const std::string_view pooledPath = AddStringToPool(ToLower(path));
-	const auto& ctx = LoadCustomAnimation(pooledPath, animData);
-	if (ctx)
-		return ctx->anim;
-	return nullptr;
+	return Overrides::Load(pooledPath, animData).sequence;
 }
 
 BSAnimGroupSequence* FindOrLoadAnim(TESObjectREFR* thisObj, const char* path)
@@ -1805,7 +932,8 @@ BSAnimGroupSequence* FindOrLoadAnim(Actor* actor, const char* path, bool firstPe
 {
 	if (!actor->baseProcess)
 		return nullptr;
-	auto* animData = firstPerson && actor == g_thePlayer ? g_thePlayer->firstPersonAnimData : actor->baseProcess->GetAnimData();
+	auto* player = PlayerCharacter::GetSingleton();
+	auto* animData = firstPerson && actor == player ? player->firstPersonAnimData : actor->baseProcess->GetAnimData();
 	if (!animData)
 		return nullptr;
 	return FindOrLoadAnim(animData, path);
@@ -1815,8 +943,9 @@ AnimData* GetAnimDataForAnim(TESObjectREFR* thisObj, BSAnimGroupSequence* anim)
 {
 	if (!thisObj)
 		return nullptr;
-	if (thisObj == g_thePlayer && anim->m_pkOwner == g_thePlayer->firstPersonAnimData->controllerManager)
-		return g_thePlayer->firstPersonAnimData;
+	auto* player = PlayerCharacter::GetSingleton();
+	if (thisObj == player && anim->m_pkOwner == player->firstPersonAnimData->controllerManager)
+		return player->firstPersonAnimData;
 	if (const auto* actor = DYNAMIC_CAST(thisObj, TESForm, Actor); actor && actor->baseProcess)
 		return actor->baseProcess->GetAnimData();
 	return nullptr;
@@ -1831,7 +960,8 @@ float AnimData::GetBlendTime() const
 {
 	if (noBlend120)
 		return 0.0f;
-	return GetDefaultBlendTime() / 30.0f / GetDefaultAnimMult();
+	// fAnimationDefaultBlend is in seconds (Animation::StartGroup uses it as is). Only Blend text keys are in frames.
+	return GetDefaultBlendTime() / GetDefaultAnimMult();
 }
 
 float GetDefaultBlendOutTime(const BSAnimGroupSequence* destSequence)
@@ -1839,8 +969,9 @@ float GetDefaultBlendOutTime(const BSAnimGroupSequence* destSequence)
 	const static auto sNoBlend = NiFixedString("noBlend");
 	if (destSequence->m_spTextKeys->FindFirstByName(sNoBlend))
 		return 0.0f;
-	const auto defaultBlend = GetDefaultBlendTime();
+	// The engine divides every blend by fAnimationMult, including the default (Animation::StartGroup).
 	const auto blendMult = GetDefaultAnimMult();
+	const auto defaultBlend = GetDefaultBlendTime() / blendMult;
 	if (!destSequence->animGroup)
 		return defaultBlend;
 	const auto blendOut = max(destSequence->animGroup->blendOut, destSequence->animGroup->blend);
@@ -1854,13 +985,14 @@ float GetDefaultBlendTime(const BSAnimGroupSequence* destSequence, const BSAnimG
 	const static auto sNoBlend = NiFixedString("noBlend");
 	if (destSequence->m_spTextKeys->FindFirstByName(sNoBlend))
 		return 0.0f;
-	const auto defaultBlend = GetDefaultBlendTime();
 	const auto blendMult = GetDefaultAnimMult();
+	const auto defaultBlend = GetDefaultBlendTime() / blendMult;
 
 	if (!destSequence->animGroup)
 		return defaultBlend;
 
-	const float sourceBlendOut = sourceSequence ? max(destSequence->animGroup->blend, destSequence->animGroup->blendOut) : 0;
+	const float sourceBlendOut = sourceSequence && sourceSequence->animGroup
+		? max(sourceSequence->animGroup->blend, sourceSequence->animGroup->blendOut) : 0;
 	const float destBlendIn = max(destSequence->animGroup->blend, destSequence->animGroup->blendIn);
 
 	float blendValue;
@@ -1879,9 +1011,10 @@ float GetDefaultBlendTime(const BSAnimGroupSequence* destSequence, const BSAnimG
 
 bool IsPlayerInFirstPerson(Actor* actor)
 {
-	if (actor != g_thePlayer)
+	auto* player = PlayerCharacter::GetSingleton();
+	if (actor != player)
 		return false;
-	return !g_thePlayer->IsThirdPerson();
+	return !player->IsThirdPerson();
 }
 
 UInt16 GetNearestGroupID(AnimData* animData, AnimGroupID animGroupId)
@@ -1903,37 +1036,15 @@ NiControllerSequence::InterpArrayItem* FindAnimInterp(TESObjectREFR* thisObj, co
 
 bool CopyAnimationsToForm(TESForm* fromForm, TESForm* toForm)
 {
-	bool applied = false;
-	for (auto* map : {&g_animGroupFirstPersonMap, &g_animGroupThirdPersonMap})
-	{
-		if (const auto iter = map->find(fromForm->refID); iter != map->end())
-		{
-			AnimOverrideData animOverrideData = {
-				.identifier = toForm->refID,
-				.enable = true,
-			};
-			auto& entry = iter->second;
-			for (auto& stacks : entry.stacks | std::views::values)
-			{
-				auto& stack = stacks.anims;
-				for (auto& anims : stack)
-				{
-					for (const auto& anim : anims->anims)
-					{
-						animOverrideData.path = anim->path;
-						animOverrideData.conditionScript = *anims->conditionScript;
-						animOverrideData.conditionScriptText = anims->conditionScriptText;
-						animOverrideData.pollCondition = anims->pollCondition;
-						animOverrideData.matchBaseGroupId = anims->matchBaseGroupId;
-						SetOverrideAnimation(animOverrideData, *map);
-					}
-				}
-			}
-		}
-		
-	}
-	
-	return applied;
+	return Overrides::CopyForm(fromForm->refID, toForm->refID);
+}
+
+// A KF's text keys were changed (shared by every clone of it): whatever read them reads them again
+static void OnAnimTextKeysChanged(const NiControllerSequence& anim)
+{
+	TextKeys::Forget(anim);
+	SpawnKeys::OnTextKeysChanged(anim);
+	BlendCurves::OnTextKeysChanged(anim);
 }
 
 void CreateCommands(NVSECommandBuilder& builder)
@@ -2122,10 +1233,12 @@ void CreateCommands(NVSECommandBuilder& builder)
 		}
 
 		NiFixedArray<NiTextKey> newKeyArray(textKeyVector);
+		const auto keysReplaced = [anim] { OnAnimTextKeysChanged(*anim); };
 
 		if (!anim->animGroup) 
 		{
 			anim->m_spTextKeys->m_kKeyArray = std::move(newKeyArray);
+			keysReplaced();
 			*result = 1;
 			return true;
 		}
@@ -2152,6 +1265,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 			return true;
 		}
 		anim->animGroup = animGroup;
+		keysReplaced();
 		*result = 1;
 		return true;
 	}, Cmd_Expression_Plugin_Parse);
@@ -2184,8 +1298,9 @@ void CreateCommands(NVSECommandBuilder& builder)
 		if (!anim)
 			return true;
 		AnimData* animData;
-		if (actor == g_thePlayer && anim->m_pkOwner == g_thePlayer->firstPersonAnimData->controllerManager)
-			animData = g_thePlayer->firstPersonAnimData;
+		auto* player = PlayerCharacter::GetSingleton();
+		if (actor == player && anim->m_pkOwner == player->firstPersonAnimData->controllerManager)
+			animData = player->firstPersonAnimData;
 		else
 			animData = actor->baseProcess->GetAnimData();
 
@@ -2292,9 +1407,9 @@ void CreateCommands(NVSECommandBuilder& builder)
 				manager->DeactivateSequence(anim, 0.0);
 
 			const auto activateResult = manager->ActivateSequence(anim, priority, startOver, actualWeight, actualEaseInTime, timeSyncSeq);
+			AnimSwitch::Current(animData).Add(anim);
 			if (activateResult)
-				if (auto* animTime = HandleExtraOperations(animData, anim, true))
-					animTime->endIfSequenceTypeChanges = false;
+				HandleExtraOperations(animData, anim, AnimTime::Player::Script);
 			return activateResult;
 		});
 		return true;
@@ -2342,10 +1457,10 @@ void CreateCommands(NVSECommandBuilder& builder)
 				else
 					actualEaseOutTime = 0.0f;
 			}
-			if (AdditiveManager::IsAdditiveSequence(anim))
-				AdditiveManager::RemoveAdditiveTransformsFlags(anim);
 			auto* manager = anim->m_pkOwner;
-			return manager->DeactivateSequence(anim, actualEaseOutTime);
+			const bool deactivated = manager->DeactivateSequence(anim, actualEaseOutTime);
+			AnimSwitch::Current(GetAnimDataForAnim(actor, anim)).Add(anim);
+			return deactivated;
 		});
 		return true;
 	});
@@ -2424,7 +1539,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 			if (destAnim->m_eState != kAnimState_Inactive)
 				GameFuncs::DeactivateSequence(destAnim->m_pkOwner, destAnim, 0.0f);
 
-			return manager->CrossFade(
+			const bool crossFaded = manager->CrossFade(
 				sourceAnim,
 				destAnim,
 				actualEaseInTime,
@@ -2433,6 +1548,10 @@ void CreateCommands(NVSECommandBuilder& builder)
 				actualWeight,
 				timeSyncAnim
 			);
+			const auto animSwitch = AnimSwitch::Current(GetAnimData(actor, firstPerson));
+			animSwitch.Add(sourceAnim);
+			animSwitch.Add(destAnim);
+			return crossFaded;
 		});
 		return true;
 	});
@@ -2687,15 +1806,22 @@ void CreateCommands(NVSECommandBuilder& builder)
 			return true;
 		if (firstPerson == -1)
 			firstPerson = IsPlayerInFirstPerson(actor);
-		auto* animData = GetAnimData(actor, firstPerson);
-		if (!animData)
+		const auto actorId = actor->refID;
+		const auto sAnimPath = std::string(animPath);
+		// Runs on the thread that picks the actor's animations, because the queue is part of its Animation's state.
+		QueueScriptAnimOperation(actor, result, [actorId, firstPerson, sAnimPath]
+		{
+			auto* actor = static_cast<Actor*>(LookupFormByID(actorId));
+			if (!actor || !actor->IsActor())
+				return false;
+			auto* animData = GetAnimData(actor, firstPerson);
+			auto* anim = animData ? FindOrLoadAnim(animData, sAnimPath.c_str()) : nullptr;
+			auto* state = anim && anim->animGroup ? ActorOverrides::Get(animData) : nullptr;
+			if (!state)
+				return false;
+			state->queued.push_back({ anim->animGroup->groupID, anim });
 			return true;
-		auto* anim = FindOrLoadAnim(animData, animPath);
-		if (!anim || !anim->animGroup)
-			return true;
-		auto& queue = g_queuedReplaceAnims[std::make_pair(anim->animGroup->groupID, animData)];
-		queue.push_back(anim);
-		*result = 1;
+		});
 		return true;
 	});
 
@@ -2717,15 +1843,13 @@ void CreateCommands(NVSECommandBuilder& builder)
 		auto* animData = actor->baseProcess->GetAnimData();
 		if (animData->controllerManager != anim->m_pkOwner)
 		{
-			if (actor != g_thePlayer || anim->m_pkOwner != g_thePlayer->firstPersonAnimData->controllerManager)
+			auto* player = PlayerCharacter::GetSingleton();
+			if (actor != player || anim->m_pkOwner != player->firstPersonAnimData->controllerManager)
 				return true;
-			animData = g_thePlayer->firstPersonAnimData;
+			animData = player->firstPersonAnimData;
 		}
-		if (const auto iter = g_queuedReplaceAnims.find(std::make_pair(anim->animGroup->groupID, animData)); iter != g_queuedReplaceAnims.end())
-		{
-			const auto& queue = iter->second;
-			*result = ra::find(queue, anim) != queue.end();
-		}
+		if (const auto* state = ActorOverrides::Peek(animData))
+			*result = ra::find(state->queued, anim, [](const ActorOverrides::Queued& queued) { return queued.sequence.data; }) != state->queued.end();
 		return true;
 	});
 
@@ -2784,6 +1908,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 		if (!textKeyData)
 			return true;
 		textKeyData->AddKey(textKey, time);
+		OnAnimTextKeysChanged(*anim);
 		*result = 1;
 		return true;
 	});
@@ -2804,6 +1929,8 @@ void CreateCommands(NVSECommandBuilder& builder)
 		if (!textKeyData)
 			return true;
 		*result = textKeyData->RemoveKey(index);
+		if (*result)
+			OnAnimTextKeysChanged(*anim);
 		return true;
 	});
 
@@ -2847,7 +1974,8 @@ void CreateCommands(NVSECommandBuilder& builder)
 		auto* actor = DYNAMIC_CAST(thisObj, TESObjectREFR, Actor);
 		if (!actor)
 			return true;
-		const auto* animData = actor == g_thePlayer ? g_thePlayer->GetAnimData() : actor->GetAnimation();
+		auto* player = PlayerCharacter::GetSingleton();
+		const auto* animData = actor == player ? player->GetAnimData() : actor->GetAnimation();
 		if (!animData)
 			return true;
 		if (groupId >= g_animGroupInfos.size())
@@ -2977,6 +2105,8 @@ void CreateCommands(NVSECommandBuilder& builder)
 		if (!thisObj)
 			return true;
 		auto* actor = DYNAMIC_CAST(thisObj, TESObjectREFR, Actor);
+		if (!actor)
+			return true;
 		const auto actorId = actor->refID;
 		
 		const auto sAnimPath = std::string(animPath.str());
@@ -3169,7 +2299,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 			const auto setNodeWeightMult = [&](this auto& self, NiAVObject* node) -> void
 			{
 				if (auto* block = anim->GetControlledBlock(node->m_pcName))
-					AdditiveManager::SetAdditiveInterpWeightMult(node, block->m_spInterpolator, weight);
+					AdditiveManager::SetAdditiveInterpWeightMult(anim, node, block->m_spInterpolator, weight);
 				if (recursive)
 				{
 					if (auto* niNode = node->GetAsNiNode())
@@ -3277,8 +2407,7 @@ void CreateCommands(NVSECommandBuilder& builder)
 		*result = 0;
 		sv::stack_string<0x400> sequenceName;
 		UInt32 bFirstPerson = false;
-		float frequency = 1.0f;
-		if (!ExtractArgs(EXTRACT_ARGS, &sequenceName, &frequency, &bFirstPerson) || !thisObj)
+		if (!ExtractArgs(EXTRACT_ARGS, &sequenceName, &bFirstPerson) || !thisObj)
 			return true;
 		sequenceName.to_lower();
 		if (thisObj->IsActor())
@@ -3293,25 +2422,106 @@ void CreateCommands(NVSECommandBuilder& builder)
 		return true;
 	}, nullptr, "LoadAnim");
 
+	builder.Create("CanFireWeapon", kRetnType_Default, {}, true, [](COMMAND_ARGS)
+	{
+		*result = 0;
+		if (auto* actor = DYNAMIC_CAST(thisObj, TESObjectREFR, Actor))
+			*result = AllowAttackKey::CanFireWeapon(actor);
+		return true;
+	});
+
 #undef PARAM
 #undef OPT_PARAM
 
-#if _DEBUG
+	// kNVSE.ini settings by key (bBlendSmoothing) or short name (blendSmoothing, overlappingBlends). Not saved to the INI.
+	// They return the value in effect, which for a setting that needs a restart is not the one just set.
+	builder.Create("GetkNVSESetting", kRetnType_Default, { ParamInfo{"sName", kParamType_String, false} }, false, [](COMMAND_ARGS)
+	{
+		sv::stack_string<0x400> name;
+		*result = 0;
+		if (!ExtractArgs(EXTRACT_ARGS, &name))
+			return true;
+		if (const auto* setting = Settings::Find(name.str()))
+			*result = Settings::GetActiveNumber(*setting);
+		return true;
+	});
+
+	builder.Create("SetkNVSESetting", kRetnType_Default, { ParamInfo{"sName", kParamType_String, false}, ParamInfo{"sValue", kParamType_String, false} }, false, [](COMMAND_ARGS)
+	{
+		sv::stack_string<0x400> name;
+		sv::stack_string<0x400> value;
+		*result = 0;
+		if (!ExtractArgs(EXTRACT_ARGS, &name, &value))
+			return true;
+		const auto* setting = Settings::Find(name.str());
+		*result = setting && Settings::SetText(*setting, value.str());
+		return true;
+	});
 
 	builder.Create("kNVSEToggleSetting", kRetnType_Default, { ParamInfo{"sFeatureName", kParamType_String, false} }, false, [](COMMAND_ARGS)
 	{
-		sv::stack_string<0x400> featureName;
+		sv::stack_string<0x400> name;
 		*result = 0;
-		if (!ExtractArgs(EXTRACT_ARGS, &featureName))
+		if (!ExtractArgs(EXTRACT_ARGS, &name))
 			return true;
-
-		if (featureName.str() == "blendSmoothing")
-		{
-			g_pluginSettings.blendSmoothing = !g_pluginSettings.blendSmoothing;
-			*result = g_pluginSettings.blendSmoothing;
-		}
-		
+		const auto* setting = Settings::Find(name.str());
+		if (!setting || !setting->IsBool())
+			return true;
+		Settings::SetNumber(*setting, Settings::GetNumber(*setting) == 0.0);
+		*result = Settings::GetActiveNumber(*setting);
 		return true;
 	});
-#endif
+
+	// SetActorAnimationPath for a form: a reference, a base form (NPC, creature), a race, a weapon, or a form list of
+	// those (read now, so a list built by a script at run time is registered as it is when this is called).
+	builder.Create("SetFormAnimationPath", kRetnType_Default, {
+		ParamInfo{"form", kParamType_AnyForm, false},
+		ParamInfo{"first person", kParamType_Integer, false},
+		ParamInfo{"enable", kParamType_Integer, false},
+		ParamInfo{"animation path", kParamType_String, false},
+		ParamInfo{"poll condition", kParamType_Integer, true},
+		ParamInfo{"condition", kParamType_AnyForm, true},
+		ParamInfo{"match base anim group id", kParamType_Integer, true},
+	}, false, [](COMMAND_ARGS)
+	{
+		*result = 0;
+		TESForm* form = nullptr;
+		int firstPerson = 0;
+		int enable = 0;
+		char path[0x1000];
+		int pollCondition = 0;
+		Script* conditionScript = nullptr;
+		int matchBaseGroupId = 0;
+		if (!ExtractArgs(EXTRACT_ARGS, &form, &firstPerson, &enable, &path, &pollCondition, &conditionScript, &matchBaseGroupId) || !form)
+			return true;
+		LogScript(scriptObj, form, "SetFormAnimationPath");
+		if (conditionScript && !IS_ID(conditionScript, Script))
+		{
+			ERROR_LOG("ERROR: SetFormAnimationPath received an invalid script/lambda as parameter.");
+			conditionScript = nullptr;
+		}
+		try
+		{
+			const auto* origin = GetScriptOrigin(scriptObj);
+			std::vector<Overrides::Source> sources;
+			Overrides::ForEachForm(form, [&](UInt32 identifier)
+			{
+				sources.push_back({
+					.identifier = identifier,
+					.isModIndex = false,
+					.conditionScript = conditionScript,
+					.pollCondition = static_cast<bool>(pollCondition),
+					.matchBaseGroupId = static_cast<bool>(matchBaseGroupId),
+					.origin = origin,
+				});
+				return size_t(0);
+			});
+			*result = OverrideAnimsFromScript(path, sources, firstPerson, enable) != 0;
+		}
+		catch (std::exception& e)
+		{
+			ShowRuntimeError(scriptObj, "SetFormAnimationPath: %s", e.what());
+		}
+		return true;
+	});
 }

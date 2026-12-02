@@ -1,3 +1,6 @@
+#include <mutex>
+#include <unordered_set>
+
 #include "commands_animation.h"
 #include "GameData.h"
 #include "main.h"
@@ -37,11 +40,24 @@ void DebugPrint(const std::string& str)
 		Console_Print("kNVSE: %s", str.c_str());
 }
 
+void DebugPrintOnce(const std::string& str)
+{
+	static std::mutex s_mutex;
+	static std::unordered_set<std::string> s_printed;
+	{
+		std::scoped_lock lock(s_mutex);
+		if (!s_printed.insert(str).second)
+			return;
+	}
+	DebugPrint(str);
+}
+
 bool IsPlayersOtherAnimData(AnimData* animData)
 {
-	if (g_thePlayer->IsThirdPerson() && animData == g_thePlayer->firstPersonAnimData)
+	auto* player = PlayerCharacter::GetSingleton();
+	if (player->IsThirdPerson() && animData == player->firstPersonAnimData)
 		return true;
-	if (!g_thePlayer->IsThirdPerson() && animData == g_thePlayer->baseProcess->GetAnimData())
+	if (!player->IsThirdPerson() && animData == player->baseProcess->GetAnimData())
 		return true;
 	return false;
 }

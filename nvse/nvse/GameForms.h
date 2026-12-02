@@ -823,6 +823,12 @@ public:
 	~BGSAmmoForm();
 
 	TESForm* ammo; // 04	either TESAmmo or BGSListForm
+
+	// True if the ammo form is a list whose first entry is not ammo (the Rock-It Launcher's junk list).
+	bool IsRockItLauncher() const
+	{
+		return ThisStdCall<bool>(0x474A80, this);
+	}
 };
 
 // 008
@@ -2866,15 +2872,29 @@ public:
 	float GetItemModValue1(UInt8 which)		{ which -= 1; ASSERT(which < 3); return value1Mod[which]; }
 	float GetItemModValue2(UInt8 which)		{ which -= 1; ASSERT(which < 3); return value2Mod[which]; }
 
-	bool HasLoopingReloadAnim() const
+	// The reload anim the engine plays: modReloadAnim if the weapon has an Increase Clip Capacity mod, else reloadAnim
+	// (TESObjectWEAP::GetReloadAnimGroup 0x51E2A0).
+	UInt8 GetReloadAnim(bool hasClipMod) const
 	{
-		return reloadAnim >= eReload_W && reloadAnim <= eReload_Z;
+		return hasClipMod && modReloadAnim != 0xFF ? modReloadAnim : reloadAnim;
+	}
+
+	bool HasLoopingReloadAnim(bool hasClipMod) const
+	{
+		const auto anim = GetReloadAnim(hasClipMod);
+		return anim >= eReload_W && anim <= eReload_Z;
 	}
 
 	float GetShotSpeed(bool hasIncreasedRateOfFire) const
 	{
 		float attackMultipler = ThisStdCall<float>(0x646020, this, hasIncreasedRateOfFire);
 		return 1.0f / (attackMultipler * fireRate);
+	}
+
+	// The actor's loaded ammo, or the weapon's default ammo if none is loaded.
+	TESAmmo* GetEquippedAmmo(Actor* actor) const
+	{
+		return ThisStdCall<TESAmmo*>(0x525980, this, actor);
 	}
 
 };

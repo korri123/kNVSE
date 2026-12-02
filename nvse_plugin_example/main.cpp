@@ -22,12 +22,22 @@
 #include "nihooks.h"
 #include "NiObjects.h"
 #include "SimpleINILibrary.h"
+#include "aim_transitions.h"
+#include "anim_switch.h"
 #include "blend_fixes.h"
+#include "movement_transitions.h"
 #if _DEBUG
 #include "commands_misc.h"
 #endif
 #include "knvse_events.h"
+#include "knvse_menu.h"
+#include "respect_end_key.h"
+#include "spawn_keys.h"
+#include "debug_tools.h"
+#include "text_keys.h"
 #include "gamebryo/NiStream.h"
+#include "burst_fire.h"
+#include "weapon_fire.h"
 
 #define REG_CMD(name) 	nvse->RegisterCommand(&kCommandInfo_ ##name)
 #define REG_CMD_TYPED(name, type) 	nvse->RegisterTypedCommand(&kCommandInfo_ ##name, type)
@@ -53,6 +63,7 @@ NVSEScriptInterface* g_script;
 NVSEArrayVarInterface* g_arrayVarInterface = nullptr;
 NVSEStringVarInterface* g_stringVarInterface = nullptr;
 NVSEConsoleInterface* g_consoleInterface = nullptr;
+NVSEDataInterface* g_nvseDataInterface = nullptr;
 #endif
 
 _CaptureLambdaVars CaptureLambdaVars;
@@ -60,7 +71,6 @@ _UncaptureLambdaVars UncaptureLambdaVars;
 std::vector<std::string> g_eachFrameScriptLines;
 MapHitCounters g_mapHitCounters;
 AverageTimers g_averageTimers;
-std::recursive_mutex g_pollConditionMutex;
 
 bool isEditor = false;
 
@@ -87,24 +97,42 @@ float GetAnimTimeLegacy(const AnimData* animData, const NiControllerSequence* an
 	return time;
 }
 
-thread_local ScriptCache g_scriptCache;
+namespace
+{
+	struct ScriptResult
+	{
+		TESObjectREFR* callingObj;
+		Script* script;
+		NVSEArrayVarInterface::Element value;
+	};
+	// Results are searched in order and the vector stays allocated across frames (a handful per frame). Entries are keyed
+	// by the script itself rather than its compiled code: compiled code refers to forms by index into the script's own
+	// list, so conditions naming different forms compile to identical code. CompileConditionScript already gives every
+	// condition text its own script.
+	thread_local std::vector<ScriptResult> t_scriptResults;
+}
 
 bool CallFunction(Script* funcScript, TESObjectREFR* callingObj, TESObjectREFR* container,
 	NVSEArrayVarInterface::Element* result)
 {
-	const auto cacheKey = std::make_pair(callingObj, funcScript);
-	ScriptCacheValue* cachePtr = nullptr;
 	const auto useCache = g_isThreadCacheEnabled;
+	size_t cacheIndex = 0;
 	if (useCache)
 	{
-		const auto [mapIter, isNew] = g_scriptCache.emplace(cacheKey, NVSEArrayVarInterface::Element{});
-		if (!isNew)
+		for (const auto& cached : t_scriptResults)
 		{
-			*result = mapIter->second;
-			return true;
+			if (cached.callingObj == callingObj && cached.script == funcScript)
+			{
+				*result = cached.value;
+				return true;
+			}
 		}
-		cachePtr = &mapIter->second;
+		// Set before the call. A condition that asks about the actor's animations can re-enter this function; the
+		// re-entrant call answers false instead of recursing forever.
+		cacheIndex = t_scriptResults.size();
+		t_scriptResults.push_back({ callingObj, funcScript, NVSEArrayVarInterface::Element{} });
 	}
+	const auto wasInConditionFunction = g_globals.isInConditionFunction;
 	g_globals.isInConditionFunction = true;
 	const auto success = g_script->CallFunction(
 		funcScript,
@@ -113,209 +141,16 @@ bool CallFunction(Script* funcScript, TESObjectREFR* callingObj, TESObjectREFR* 
 		result,
 		0
 	);
-	g_globals.isInConditionFunction = false;
-	if (useCache)
-		*cachePtr = *result;
+	g_globals.isInConditionFunction = wasInConditionFunction;
+	// Index into the vector, because calls made by the script may have added results.
+	if (useCache && cacheIndex < t_scriptResults.size())
+		t_scriptResults[cacheIndex].value = *result;
 	return success;
-}
-
-bool g_fixHolster = false;
-BSAnimGroupSequence* g_fixHolsterUnequipAnim3rd = nullptr;
-
-struct ThirdPersonSavedData
-{
-	SimpleFixedArray<float> keyTimes;
-	UInt8 blendIn{};
-	UInt8 blendOut{};
-	UInt8 blend{};
-};
-std::unordered_map<BSAnimGroupSequence*, ThirdPersonSavedData> g_thirdPersonSavedData;
-
-void Save3rdPersonAnimGroupData(BSAnimGroupSequence* anim3rd)
-{
-	ThirdPersonSavedData thirdPersonSavedData{
-		.keyTimes = anim3rd->animGroup->keyTimes,
-		.blendIn = anim3rd->animGroup->blendIn,
-		.blendOut = anim3rd->animGroup->blendOut,
-		.blend = anim3rd->animGroup->blend,
-	};
-	g_thirdPersonSavedData.try_emplace(anim3rd, thirdPersonSavedData);
-}
-
-void Set3rdPersonAnimTimes(BSAnimGroupSequence* anim3rd, BSAnimGroupSequence* anim1st)
-{
-	TESAnimGroup* animGroup3rd = anim3rd->animGroup;
-	const TESAnimGroup* animGroup1st = anim1st->animGroup;
-	if (!animGroup3rd || !animGroup1st)
-		return;
-	animGroup3rd->keyTimes = animGroup1st->keyTimes;
-	animGroup3rd->blend = animGroup1st->blend;
-	animGroup3rd->blendIn = animGroup1st->blendIn;
-	animGroup3rd->blendOut = animGroup1st->blendOut;
-}
-
-void Revert3rdPersonAnimTimes(BSAnimGroupSequence* anim3rd, BSAnimGroupSequence* anim1st)
-{
-	if (!anim3rd || !anim3rd->animGroup)
-		return;
-	if (const auto iter = g_thirdPersonSavedData.find(anim3rd); iter != g_thirdPersonSavedData.end())
-	{
-		const auto& savedData = iter->second;
-		anim3rd->animGroup->keyTimes = savedData.keyTimes;
-		anim3rd->animGroup->blend = savedData.blend;
-		anim3rd->animGroup->blendIn = savedData.blendIn;
-		anim3rd->animGroup->blendOut = savedData.blendOut;
-	}
-	const TESAnimGroup* animGroup = anim1st->animGroup;
-	if (animGroup && (animGroup->groupID & 0xFF) == kAnimGroup_Unequip && !g_fixHolster)
-	{
-		g_fixHolster = true;
-		g_fixHolsterUnequipAnim3rd = anim3rd;
-	}
-}
-
-bool IsSequenceInAnimBundle(AnimData* animData, UInt16 nearestGroupId, const std::optional<AnimationResult>& animResult, BSAnimGroupSequence* anim)
-{
-	if (!animResult)
-	{
-		auto* animBase = animData->mapAnimSequenceBase->Lookup(nearestGroupId);
-		if (!animBase)
-			return false;
-		return animBase->Contains(anim);
-	}
-	return animResult->animBundle->linkedSequences.contains(anim);
-}
-
-bool IsAnimBundleEqual(const std::optional<AnimationResult>& animResult, const SavedAnims& savedAnims)
-{
-	if (!animResult)
-		return false;
-	return animResult->animBundle == &savedAnims;
 }
 
 bool IsActorInvalid(Actor* actor)
 {
 	return !actor || actor->IsDead(true) || actor->IsDeleted() || !actor->baseProcess || !actor->Get3D();
-}
-
-void HandlePollConditionAnims()
-{
-	// std::unique_lock lock(g_pollConditionMutex);
-	// Not needed, runs on MainGameLoop event
-	DebugAssert(!AILinearTaskManager::ShouldQueue3DTask());
-	if (g_timeTrackedGroups.empty())
-		return;
-#if _DEBUG && 0
-	struct DebugInfo
-	{
-		std::string_view anim;
-		FullAnimGroupID groupId;
-		std::string_view conditionScript;
-		std::string_view actorName;
-	};
-	std::vector<DebugInfo> anims;
-	for (const auto& [pair, animTimePtr] : g_timeTrackedGroups)
-	{
-		const auto& ctx = *pair.first;
-		if (pair.first->conditionScriptText.empty())
-		{
-			pair.first->conditionScriptText = AddStringToPool(DecompileScript(*pair.first->conditionScript));
-		}
-		auto* actor = DYNAMIC_CAST(LookupFormByRefID(animTimePtr->actorId), TESForm, Actor);
-		std::string_view actorName = actor ? actor->GetFullName()->name.CStr() : "NULL";
-		anims.emplace_back(ctx.anims.front()->path, animTimePtr->groupId, pair.first->conditionScriptText, actorName);
-	}
-#endif
-
-	std::vector<std::pair<TimeTrackedGroupsKey, SavedAnimsTime*>> trackedGroups;
-	trackedGroups.reserve(g_timeTrackedGroups.size());
-	
-	for (auto& [pair, animTimePtr] : g_timeTrackedGroups)
-	{
-		trackedGroups.emplace_back(pair, animTimePtr.get());
-	}
-
-	const auto playAnimGroup = [](AnimData* animData, const UInt16 groupId)
-	{
-		GameFuncs::PlayAnimGroup(animData, groupId, 1, -1, -1);
-	};
-
-	for (auto& [key, animTimePtr] : trackedGroups)
-	{
-		const auto erase = [&]
-		{
-			g_timeTrackedGroups.erase(key);
-		};
-		auto animTime = *animTimePtr;
-		auto [conditionScript, groupId, actorId, animData] = animTime;
-		const auto& ctx = *key.first;
-		auto* actor = static_cast<Actor*>(LookupFormByRefID(actorId));
-		
-		if (IsActorInvalid(actor) || !animData || !conditionScript || ctx.disabled)
-		{
-			erase();
-			continue;
-		}
-
-		const auto* animInfo = GetGroupInfo(static_cast<AnimGroupID>(groupId));
-		auto* curAnim = animData->animSequence[animInfo->sequenceType];
-		if (!curAnim || !curAnim->animGroup)
-		{
-			erase();
-			continue;
-		}
-
-		const UInt16 currentGroupId = curAnim->animGroup->groupID;
-		
-		// check if current anim is running at sequence type
-		if ((currentGroupId & 0xFF) != (groupId & 0xFF))
-		{
-			erase();
-			continue;
-		}
-		
-		if (!AnimGroup::FallbacksTo(animData, groupId, currentGroupId))
-		{
-			erase();
-			continue;
-		}
-		
-		if (conditionScript)
-		{
-			NVSEArrayVarInterface::Element arrResult;
-			if (CallFunction(conditionScript, actor, nullptr, &arrResult))
-			{
-				const auto result = static_cast<bool>(arrResult.GetNumber());
-				const auto animGroupId = static_cast<AnimGroupID>(groupId & 0xFF);
-				const auto nextGroupId = GetNearestGroupID(animData, animGroupId);
-
-				if (ctx.ContainsAnim(curAnim))
-				{
-					if (result)
-					{
-						// result is true and an anim in the group is being played so we don't need to do anything
-						continue;
-					}
-					// if the current anim is the tracked anim, and the condition is now false, it's not going to be selected again
-					// so let's stop it
-					erase(); // erase must be called first so that playAnimGroup can add back to g_timeTrackedGroups
-					playAnimGroup(animData, nextGroupId);
-					continue;
-				}
-				
-				// this group does not contain the current anim, so now we need to check if we should play it
-				if (!result)
-				{
-					// result is false so we don't need to do anything
-					// it might be true in the future so let's keep storing it and evaluating it
-					continue;
-				}
-
-				// result is true, group is not the one being played, so let's play it
-				playAnimGroup(animData, nextGroupId);
-			}
-		}
-	}
 }
 
 struct SetThisAnimScriptPath
@@ -331,10 +166,159 @@ struct SetThisAnimScriptPath
 	}
 };
 
+namespace
+{
+	// Whether whoever started the sequence still plays it
+	bool IsPlaying(const AnimTime& animTime, const AnimGroupInfo* groupInfo)
+	{
+		const auto* anim = animTime.anim.data;
+		if (anim->m_eState == kAnimState_Inactive)
+			return false;
+		// A group's sequence plays until another takes its section
+		return animTime.player != AnimTime::Player::Group || !groupInfo || animTime.animData->animSequence[groupInfo->sequenceType] == anim;
+	}
+
+	// respectEndKey: the player's 1st person sequence gives its times to the 3rd person sequence of the play. False once
+	// it has ended and the 3rd person sequence changed, or has no 3rd person sequence.
+	bool UpdateRespectEndKey(AnimTime& animTime, const AnimGroupInfo* groupInfo)
+	{
+		auto* anim = animTime.anim.data;
+		auto* player = PlayerCharacter::GetSingleton();
+		auto* current3rdPersonAnim = player->Get3rdPersonAnimData()->animSequence[groupInfo->sequenceType];
+		auto& respectEndKeyData = animTime.respectEndKeyData;
+		if (current3rdPersonAnim != respectEndKeyData.anim3rdCounterpart && anim->m_eState == kAnimState_Inactive)
+			return false;
+		if (!respectEndKeyData.anim3rdCounterpart)
+		{
+			const auto sequenceId = anim->animGroup->GetGroupInfo()->sequenceType;
+			auto* anim3rd = player->baseProcess->GetAnimData()->animSequence[sequenceId];
+			if (!anim3rd || !anim3rd->animGroup || (anim3rd->animGroup->groupID & 0xFF) != (anim->animGroup->groupID & 0xFF))
+				anim3rd = anim->Get3rdPersonCounterpart();
+			if (!anim3rd || !anim3rd->animGroup)
+				return false;
+			respectEndKeyData.anim3rdCounterpart = anim3rd;
+		}
+		// The 3rd person section switched to another sequence of the group while this animation still plays it
+		// (BlendFixes::TransitionToVariant: sneaking or standing up mid-reload): the times go with it
+		else if (current3rdPersonAnim != respectEndKeyData.anim3rdCounterpart && current3rdPersonAnim
+			&& current3rdPersonAnim->animGroup && anim->m_eState != kAnimState_Inactive
+			&& animTime.animData->animSequence[groupInfo->sequenceType] == anim
+			&& (current3rdPersonAnim->animGroup->groupID & 0xFF) == (anim->animGroup->groupID & 0xFF))
+		{
+			respectEndKeyData.anim3rdCounterpart = current3rdPersonAnim;
+		}
+		// In 3rd person nothing applies the times; RespectEndKey::EndFrame gives the sequence its own times back.
+		if (!player->IsThirdPerson())
+		{
+			// A sequence that has ended keeps its times on the 3rd person sequence until that changes, but does not
+			// take them back from another 1st person animation of the group that started since.
+			if (anim->m_eState != kAnimState_Inactive)
+				RespectEndKey::Apply(respectEndKeyData.anim3rdCounterpart, anim);
+			else
+				RespectEndKey::Keep(respectEndKeyData.anim3rdCounterpart);
+		}
+		return true;
+	}
+
+	// The player's skeletons play a group together, each from its own KF, and the keys of both used to act: a 3rd
+	// person reload that loads rounds at its own key times (Dri's Chinese Pistol, MrShersh's LoadRounds.gek) loaded them
+	// in 1st person a second before the 1st person KF's key. Script keys of the skeleton not in view are left out where
+	// the view's sequence of the group has keys of the same kind, so KFs made for one view keep working in the other.
+	bool HasViewsOwnKeys(const AnimTime& animTime, TextKeys::Table::Flag kind)
+	{
+		const auto* anim = animTime.anim.data;
+		if (!IsPlayersOtherAnimData(animTime.animData) || !anim->animGroup)
+			return false;
+		const auto* groupInfo = GetGroupInfo(static_cast<AnimGroupID>(anim->animGroup->groupID));
+		if (!groupInfo)
+			return false;
+		auto* player = PlayerCharacter::GetSingleton();
+		const auto* viewAnim = player->GetAnimData(!player->IsThirdPerson())->animSequence[groupInfo->sequenceType];
+		if (!viewAnim || !viewAnim->animGroup || (viewAnim->animGroup->groupID & 0xFF) != (anim->animGroup->groupID & 0xFF))
+			return false;
+		const auto* keys = TextKeys::Find(*viewAnim);
+		return keys && keys->Has(kind);
+	}
+
+	// Acts on the keys of the play that the time has passed
+	void FireTimedKeys(AnimTime& animTime, Actor* actor, float time)
+	{
+		using enum TextKeys::Table::Flag;
+		auto* animData = animTime.animData;
+		auto* anim = animTime.anim.data;
+		animTime.scriptCalls.Update(time, [&](Script* script)
+		{
+			if (!HasViewsOwnKeys(animTime, kScriptCall))
+				g_script->CallFunction(script, actor, nullptr, nullptr, 0);
+		});
+		animTime.soundKeys.Update(time, [&](UInt32 index)
+		{
+			if (index < animTime.sounds.size() && !animTime.sounds[index].failed && !IsPlayersOtherAnimData(animData))
+				animTime.sounds[index].Play(actor, animData != PlayerCharacter::GetSingleton()->firstPersonAnimData);
+		});
+		const auto runScriptLine = [&](Script* script)
+		{
+			if (!HasViewsOwnKeys(animTime, kScriptLine))
+				ThisStdCall<bool>(0x5AC1E0, script, actor, actor->GetEventList(), nullptr, true);
+		};
+		if (animTime.useLegacyTime) // prevent getting stuck in b42 interact
+			animTime.scriptLines.UpdateLegacy(time, runScriptLine);
+		else
+			animTime.scriptLines.Update(time, runScriptLine);
+		if (animTime.ammoKeysAct)
+			animTime.ammoKeys.Update(time, [&](const AmmoKeys::Key& key) { AmmoKeys::Fire(actor, key, anim); });
+		if (animTime.burstKeys.Exists())
+		{
+			// Started over: the clip is the one it has now
+			if (time < animTime.burstKeys.lastTime - 0.01f)
+				BurstFire::Start(actor, animTime.burst);
+			animTime.burstKeys.Update(time, [&](const BurstFire::Key& key) { BurstFire::Fire(actor, animData, anim, key, animTime.burst); });
+		}
+	}
+
+	// The scripts of the custom anim groups (SetCustomAnimGroupScript) the sequence's KF is in, every frame
+	void RunCustomAnimGroupScripts(AnimTime& animTime, Actor* actor)
+	{
+		const auto basePath = GetAnimBasePath(animTime.anim->m_kName.Str());
+		// pooled paths
+		for (const std::string_view animPath : Overrides::GetCustomGroupPaths(basePath))
+		{
+			const auto name = ExtractCustomAnimGroupName(animPath);
+			if (name.empty())
+				continue;
+			const auto scriptsIter = g_customAnimGroups.find(ToLower(name));
+			if (scriptsIter == g_customAnimGroups.end())
+				continue;
+			for (auto& script : scriptsIter->second)
+			{
+				g_script->CallFunctionAlt(*script.script, actor, 2, animPath.data(), animTime.firstPerson);
+				if (*script.cleanUpScript)
+					animTime.cleanUpScripts.emplace(std::make_pair(*script.cleanUpScript, std::string(animPath)));
+			}
+		}
+	}
+
+	// AdditiveOverlay: its reference group left the weapon section; over an attack loop also attack released or the
+	// clip empty
+	bool HasOverlayEnded(const AnimTime& animTime, Actor* actor)
+	{
+		const auto refGroupId = animTime.referenceAnimGroupId;
+		const auto* currentAnim = animTime.animData->animSequence[kSequence_Weapon];
+		if (!currentAnim || !currentAnim->animGroup || currentAnim->animGroup->groupID != refGroupId)
+			return true;
+		const auto baseGroupId = static_cast<AnimGroupID>(refGroupId);
+		if (baseGroupId != kAnimGroup_AttackLoop && baseGroupId != kAnimGroup_AttackLoopIS)
+			return false;
+		if (!GameFuncs::GetControlState(ControlCode::Attack, Decoding::IsDXKeyState::IsHeld))
+			return true;
+		const auto* ammoInfo = actor->baseProcess->GetAmmoInfo();
+		return !IsGodMode() && (!ammoInfo || ammoInfo->count == 0);
+	}
+}
+
 void HandleCustomTextKeys()
 {
-	// std::unique_lock lock(g_animTimeMutex);
-	// not needed since this runs on MainGameLoop event which is before any threads are active
+	// No lock: this runs on MainGameLoop event which is before any threads are active
 	DebugAssert(!AILinearTaskManager::ShouldQueue3DTask());
 	for (auto it = g_timeTrackedAnims.begin(); it != g_timeTrackedAnims.end();)
 	{
@@ -342,16 +326,20 @@ void HandleCustomTextKeys()
 		BSAnimGroupSequence* anim = animTime.anim;
 		auto* actor = DYNAMIC_CAST(LookupFormByRefID(animTime.actorId), TESForm, Actor);
 
+		// The Animation the play is on, once the actor is known to be valid
+		AnimData* animDataOfEase = nullptr;
 		const auto erase = [&]
 		{
-			if (!animTime.cleanUpScripts.empty())
-			{
-				for (const auto& [cleanUpScript, path] : animTime.cleanUpScripts)
-				{
-					g_script->CallFunctionAlt(cleanUpScript, actor, 2, path.c_str(), animTime.firstPerson);
-				}
-			}
+			for (const auto& [cleanUpScript, path] : animTime.cleanUpScripts)
+				g_script->CallFunctionAlt(cleanUpScript, actor, 2, path.c_str(), animTime.firstPerson);
+			const NiPointer<BSAnimGroupSequence> endedAnim = anim;
+			const auto stateBefore = anim ? anim->m_eState : NiControllerSequence::INACTIVE;
 			it = g_timeTrackedAnims.erase(it);
+			// ~AnimTime eased it out (a play it owns to its end): part of the Animation's current switch. An ease that
+			// was in progress belongs to the switch that started it, which can be an earlier one (the menus pause
+			// tracking, not the Animations).
+			if (animDataOfEase && endedAnim && endedAnim->m_eState != stateBefore)
+				AnimSwitch::Current(animDataOfEase).Add(endedAnim);
 		};
 
 		if (!anim)
@@ -360,195 +348,58 @@ void HandleCustomTextKeys()
 			continue;
 		}
 		SetThisAnimScriptPath setThisAnimScriptPath(anim);
+		if (IsActorInvalid(actor))
+		{
+			erase();
+			continue;
+		}
+		auto* animData = animTime.animData;
+		animDataOfEase = animData;
 		auto* groupInfo = anim->animGroup ? GetGroupInfo(static_cast<AnimGroupID>(anim->animGroup->groupID)) : nullptr;
-#if _DEBUG
-		auto animTimeDupl = TempObject(animTime); // see vals in debugger after erase
-#endif
-		if (!actor || !actor->baseProcess || !actor->Get3D())
-		{
-			erase();
-			continue;
-		}
-		auto* animData = animTime.GetAnimData(actor);
-
-		const auto isAnimPlaying = [&]
-		{
-			if (groupInfo && animTime.endIfSequenceTypeChanges)
-				return anim->m_eState != kAnimState_Inactive && animData->animSequence[groupInfo->sequenceType] == anim;
-			return anim->m_eState != kAnimState_Inactive;
-		};
-		
-		if (IsActorInvalid(actor) || !animData)
-		{
-			erase();
-			continue;
-		}
-
 		const auto time = animTime.useLegacyTime ? GetAnimTimeLegacy(animData, anim) : GetAnimTime(anim);
-	
-		if (animTime.respectEndKey && anim->animGroup)
-		{
-			const auto* current3rdPersonAnim = g_thePlayer->Get3rdPersonAnimData()->animSequence[groupInfo->sequenceType];
 
-			const auto current3rdPersonAnimHasChanged = _L(, current3rdPersonAnim != animTime.respectEndKeyData.anim3rdCounterpart);
-			const auto animHasEnded = _L(, anim->m_eState == kAnimState_Inactive);
-			if (current3rdPersonAnimHasChanged() && animHasEnded())
-			{
-				erase();
-				continue;
-			}
-			auto& respectEndKeyData = animTime.respectEndKeyData;
-			if (respectEndKeyData.povState == POVSwitchState::NotSet)
-			{
-				const auto sequenceId = anim->animGroup->GetGroupInfo()->sequenceType;
-				auto* anim3rd = g_thePlayer->baseProcess->GetAnimData()->animSequence[sequenceId];
-				if (!anim3rd || !anim3rd->animGroup || (anim3rd->animGroup->groupID & 0xFF) != (anim->animGroup->groupID & 0xFF))
-				{
-					anim3rd = anim->Get3rdPersonCounterpart();
-				}
-				if (!anim3rd || !anim3rd->animGroup)
-				{
-					erase();
-					continue;
-				}
-				respectEndKeyData.anim3rdCounterpart = anim3rd;
-				Save3rdPersonAnimGroupData(anim3rd);
-			}
-			if (!respectEndKeyData.anim3rdCounterpart)
-			{
-				erase();
-				continue;
-			}
-			if (g_thePlayer->IsThirdPerson() && respectEndKeyData.povState != POVSwitchState::POV3rd)
-			{
-				Revert3rdPersonAnimTimes(respectEndKeyData.anim3rdCounterpart, anim);
-				respectEndKeyData.povState = POVSwitchState::POV3rd;
-			}
-			else if (!g_thePlayer->IsThirdPerson() && respectEndKeyData.povState != POVSwitchState::POV1st)
-			{
-				Set3rdPersonAnimTimes(respectEndKeyData.anim3rdCounterpart, anim);
-				respectEndKeyData.povState = POVSwitchState::POV1st;
-			}
+		if (animTime.respectEndKey && anim->animGroup && !UpdateRespectEndKey(animTime, groupInfo))
+		{
+			erase();
+			continue;
 		}
-		if (!isAnimPlaying() && animTime.respectEndKey)
+		// Tracked until the 3rd person sequence changes, without acting on keys (the pollCondition anim)
+		if (animTime.respectEndKey && !IsPlaying(animTime, groupInfo))
 		{
 			++it;
-			continue; // we don't want text keys to apply on the pollCondition anim here but we need to track it until 3rd person has changed anim
+			continue;
 		}
-		if (animTime.callbacks.Exists())
-		{
-			animTime.callbacks.Update(time, animData, [](const std::function<void()>& callback)
-			{
-				callback();
-			});
-		}
-		if (animTime.scriptCalls.Exists())
-		{
-			animTime.scriptCalls.Update(time, animData, _L(Script* script, g_script->CallFunction(script, actor, nullptr, nullptr, 0)));
-		}
-		if (animTime.soundPaths.Exists())
-		{
-			animTime.soundPaths.Update(time, animData, [&](Sounds& sound)
-			{
-				if (!IsPlayersOtherAnimData(animData))
-				{
-					const auto is3D = animData != g_thePlayer->firstPersonAnimData;
-					sound.Play(actor, is3D);
-				}
-			});
-		}
-		if (animTime.scriptLines.Exists())
-		{
-			const auto callback = [&](Script* script)
-			{
-				ThisStdCall<bool>(0x5AC1E0, script, actor, actor->GetEventList(), nullptr, true);
-			};
-			if (animTime.useLegacyTime) // prevent getting stuck in b42 interact 
-				animTime.scriptLines.UpdateLegacy(time, animData, callback);	
-			else
-				animTime.scriptLines.Update(time, animData, callback);	
-		}
-
+		// An aim transition plays backwards. Its time would look like the animation restarting on every frame, so the
+		// keys would fire again each frame.
+		if (!AimTransitions::IsPlayedBack(anim))
+			FireTimedKeys(animTime, actor, time);
 		if (animTime.hasCustomAnimGroups)
-		{
-			const auto basePath = GetAnimBasePath(animTime.anim->m_kName.Str());
-			if (auto iter = g_customAnimGroupPaths.find(basePath); iter != g_customAnimGroupPaths.end())
-			{
-				const auto& animPaths = iter->second;
-				for (const auto& animPath : animPaths)
-				{
-					const auto name = ExtractCustomAnimGroupName(animPath);
-					if (name.empty())
-						continue;
-					if (auto scriptsIter = g_customAnimGroups.find(ToLower(name)); scriptsIter != g_customAnimGroups.end())
-					{
-						auto& scripts = scriptsIter->second;
-						for (auto& script : scripts)
-						{
-							g_script->CallFunctionAlt(*script.script, actor, 2, animPath.c_str(), animTime.firstPerson);
-							if (*script.cleanUpScript)
-							{
-								animTime.cleanUpScripts.emplace(std::make_pair(*script.cleanUpScript, animPath));
-							}
-						}
-					}
-				}
-			}
-		}
+			RunCustomAnimGroupScripts(animTime, actor);
 
-		if (animTime.isOverlayAdditiveAnim)
-		{
-			const auto refGroupId = animTime.referenceAnimGroupId;
-			auto* currentAnim = animData->animSequence[kSequence_Weapon];
-			if (!currentAnim || !currentAnim->animGroup || currentAnim->animGroup->groupID != refGroupId)
-			{
-				erase();
-				continue;
-			}
-			const auto baseGroupId = static_cast<AnimGroupID>(refGroupId);
-			if (baseGroupId == kAnimGroup_AttackLoop || baseGroupId == kAnimGroup_AttackLoopIS)
-			{
-				if (!GameFuncs::GetControlState(ControlCode::Attack, Decoding::IsDXKeyState::IsHeld))
-				{
-					erase();
-					continue;
-				}
-
-				const auto* ammoInfo = actor->baseProcess->GetAmmoInfo();
-				if (!ammoInfo && !IsGodMode())
-				{
-					erase();
-					continue;
-				}
-
-				if (ammoInfo && ammoInfo->count == 0 && !IsGodMode())
-				{
-					erase();
-					continue;
-				}
-			}
-		}
-		
-		// respectEndKey has a special case for calling erase() so rapidly firing variants where 1st person anim is shorter than 3rdp will work
-		// moved below so that keys on end frame are handled correctly (functional backpack by mrshersh)
-		if (!animTime.respectEndKey && !isAnimPlaying())
+		if (animTime.player == AnimTime::Player::AdditiveOverlay && HasOverlayEnded(animTime, actor))
 		{
 			erase();
 			continue;
 		}
-		if (animTime.trackEndTime && time >= animTime.anim->m_fEndKeyTime && anim->m_eState != NiControllerSequence::EASEIN && anim->m_eState != NiControllerSequence::TRANSDEST)
+		// After the keys, so that keys on the end frame act (Functional Backpack by mrshersh). respectEndKey plays end
+		// above, so rapidly firing variants whose 1st person anim is shorter than the 3rd person one work.
+		if (!animTime.respectEndKey && !IsPlaying(animTime, groupInfo))
 		{
 			erase();
 			continue;
 		}
+		if (animTime.player == AnimTime::Player::ScriptToEnd && time >= anim->m_fEndKeyTime
+			&& anim->m_eState != NiControllerSequence::EASEIN && anim->m_eState != NiControllerSequence::TRANSDEST)
+		{
+			erase();
+			continue;
+		}
+		if (animTime.hasSpawnKeys)
+			SpawnKeys::Update(animData, anim, time);
 		++it;
 	}
-}
-
-void HandleAnimTimes()
-{
-	HandleCustomTextKeys();
-	HandlePollConditionAnims();
+	SpawnKeys::EndFrame();
+	RespectEndKey::EndFrame();
 }
 
 bool IsGodMode()
@@ -557,98 +408,10 @@ bool IsGodMode()
 	return *godMode;
 }
 
-void HandleBurstFire()
+bool IsDemigodMode()
 {
-	auto iter = g_burstFireQueue.begin();
-	while (iter != g_burstFireQueue.end())
-	{
-		auto& [firstPerson, anim, index, hitKeys, _, shouldEject, lastNiTime, actorId, ejectKeys, ejectIdx, reloading] = *iter;
-		const auto erase = [&]()
-		{
-			iter = g_burstFireQueue.erase(iter);
-		};
-		auto* actor = DYNAMIC_CAST(LookupFormByRefID(actorId), TESForm, Actor);
-		if (!actor || actor->IsDeleted() || actor->IsDead(true) || !anim || !anim->animGroup || anim->m_fLastScaledTime - lastNiTime < -0.01f && anim->m_eCycleType != NiControllerSequence::LOOP)
-		{
-			erase();
-			continue;
-		}
-		auto* animData = firstPerson ? g_thePlayer->firstPersonAnimData : actor->baseProcess->GetAnimData();
-		if (!animData)
-		{
-			erase();
-			continue;
-		}
-		lastNiTime = anim->m_fLastScaledTime;
-		auto* currentAnim = animData->animSequence[kSequence_Weapon];
-		auto* weapon = actor->GetWeaponForm();
-		if (currentAnim != anim)
-		{
-			erase();
-			continue;
-		}
-		//timePassed += GetTimePassed(animData, anim->animGroup->groupID);
-		const auto timePassed = anim->m_fLastScaledTime;
-		if (timePassed <= anim->animGroup->keyTimes[kSeqState_HitOrDetach])
-		{
-			// first hit handled by engine
-			// don't want duplicated shootings
-			++iter;
-			continue;
-		}
-		const auto passedHitKey = index < hitKeys.size() && timePassed > hitKeys.at(index)->m_fTime;
-		const auto passedEjectKey = ejectIdx < ejectKeys.size() && !ejectKeys.empty() && ejectIdx < ejectKeys.size() && timePassed > ejectKeys.at(ejectIdx)->m_fTime;
-		if (passedHitKey || passedEjectKey)
-		{
-			if (auto* ammoInfo = actor->baseProcess->GetAmmoInfo()) // static_cast<Decoding::MiddleHighProcess*>(animData->actor->baseProcess)->ammoInfo
-			{
-				if (!IsGodMode())
-				{
-					//const auto clipSize = GetWeaponInfoClipSize(actor);
-					if (ammoInfo->count == 0 || actor->IsAnimActionReload())
-					{
-						// reloaded
-						reloading = true;
-					}
-#if 0
-					const auto ammoCount = ammoInfo->countDelta;
-					if (weapon && (ammoCount == 0 || ammoCount == clipSize))
-					{
-						erase();
-						continue;
-					}
-#endif
-				}
-			}
-			if (passedHitKey)
-				++index;
-			if (!IsPlayersOtherAnimData(animData))
-			{
-				bool ejected = false;
-				if (passedHitKey)
-				{
-					if (!reloading)
-						actor->FireWeapon();
-					if (!passedEjectKey && ejectKeys.empty() || ejectIdx == ejectKeys.size())
-					{
-						if (!reloading)
-							actor->EjectFromWeapon(weapon);
-						ejected = true;
-					}
-				}
-				if (!ejected && passedEjectKey)
-				{
-					actor->EjectFromWeapon(weapon);
-					++ejectIdx;
-				}
-			}
-		}
-		
-		if (index < hitKeys.size() || !ejectKeys.empty() && ejectIdx < ejectKeys.size())
-			++iter;
-		else
-			erase();
-	}
+	// g_bIsDemigodMode or the bSetDemigodMode:GamePlay game setting
+	return *reinterpret_cast<bool*>(0x11E07BB) || *reinterpret_cast<bool*>(0x11E0898);
 }
 
 void HandleSynchronizedExecutionQueue()
@@ -661,30 +424,9 @@ void HandleSynchronizedExecutionQueue()
 	}
 }
 
-void ApplyHolsterFix()
-{
-	// i have no idea if there is a better way to do this
-	if (g_fixHolster && g_thePlayer->IsThirdPerson())
-	{
-		auto* anim = g_thePlayer->GetHighProcess()->animData->animSequence[kSequence_Weapon];
-		if (!anim)
-		{
-			if (g_fixHolsterUnequipAnim3rd->m_eState == kAnimState_Inactive)
-			{
-				g_fixHolster = false;
-				ThisStdCall(0x9231D0, g_thePlayer->baseProcess, false, g_thePlayer->validBip01Names, g_thePlayer->baseProcess->GetAnimData(), g_thePlayer);
-			}
-		}
-		else if (anim->animGroup->GetBaseGroupID() != kAnimGroup_Unequip)
-			g_fixHolster = false;
-	}
-}
-
 void ClearResultCaches()
 {
-	g_animationResultCache.clear();
-	g_animPathFrameCache.clear();
-	g_scriptCache.clear();
+	t_scriptResults.clear();
 }
 
 void SynchronizedQueue::Add(std::function<void()>&& func)
@@ -705,15 +447,6 @@ void SynchronizedQueue::RunAllAndClear()
 	}
 }
 
-void HandleMisc()
-{
-	ApplyHolsterFix();
-	OnReloadHandler::Update();
-	ClearResultCaches();
-}
-
-std::thread g_animFileThread;
-
 static void CheckAndWarnForFixPack()
 {
 	constexpr auto path = R"(Data\NVSE\Plugins\scripts\ln_nvaofixpack.txt)";
@@ -731,22 +464,47 @@ static void CheckAndWarnForFixPack()
 
 void MessageHandler(NVSEMessagingInterface::Message* msg)
 {
-	if (msg->type == NVSEMessagingInterface::kMessage_DeferredInit)
+	DebugTools::HandleMessage(msg->type);
+	if (msg->type == NVSEMessagingInterface::kMessage_PostPostLoad)
+	{
+		// After every plugin has loaded (Stewie's Tweaks patches the start menu's calls there) and before the start menu
+		// builds its lists.
+		KnvseMenu::WriteHooks();
+	}
+	else if (msg->type == NVSEMessagingInterface::kMessage_DeferredInit)
 	{
 		g_isThreadCacheEnabled = true;
 		Console_Print("kNVSE version %d", VERSION_MAJOR);
 		WriteDelayedHooks();
-		g_thePlayer = *reinterpret_cast<PlayerCharacter**>(0x011DEA3C);
-		g_animFileThread = std::thread(LoadFileAnimPaths);
+		FileAnimations::StartLoading();
 		CheckAndWarnForFixPack();
+	}
+	else if (msg->type == NVSEMessagingInterface::kMessage_PreLoadGame)
+	{
+		AmmoKeys::Reset();
 	}
 	else if (msg->type == NVSEMessagingInterface::kMessage_MainGameLoop)
 	{
+		// Condition results are cached for one frame, in menus too.
+		ClearResultCaches();
+		// Text conditions are compiled here on the main thread as soon as the files are registered.
+		if (FileAnimations::CheckLoaded())
+		{
+			Overrides::CompileConditions();
+			Overrides::UpdatePlayerPreload();
+		}
 		if (!Interface::IsInMenuMode())
 		{
-			HandleBurstFire();
-			HandleAnimTimes();
-			HandleMisc();
+			// The first frame of play: Stewie's Tweaks runs its deferred init from the main loop once the menus exist,
+			// after kNVSE's first kMessage_MainGameLoop, and the main menu is over before anything plays.
+			static bool lateHooksWritten = false;
+			if (!lateHooksWritten)
+			{
+				lateHooksWritten = true;
+				AmmoKeys::WriteLateHooks();
+			}
+			WeaponFire::Update();
+			HandleCustomTextKeys();
 #if 1 // experimental fixes
 			if (g_pluginSettings.fixAttackISTransition)
 			{
@@ -754,12 +512,12 @@ void MessageHandler(NVSEMessagingInterface::Message* msg)
 				BlendFixes::ApplyAttackToAttackISFix();
 			}
 #endif
+			if (g_pluginSettings.fixWeaponStance)
+				BlendFixes::ApplyWeaponStanceFix();
+			AimTransitions::Update();
 		}
 		HandleSynchronizedExecutionQueue();
 		g_mainThreadQueue.RunAllAndClear(); // kMessage_MainGameLoop runs before AILinearTaskThreads start
-	}
-	else if (msg->type == NVSEMessagingInterface::kMessage_PostLoadGame)
-	{
 	}
 }
 
@@ -853,7 +611,7 @@ bool NVSEPlugin_Load(const NVSEInterface* nvse)
 	REG_CMD(kNVSETest);
 	if (false)
 	{
-		//g_thePlayer->baseProcess->GetWeaponBone();
+		//PlayerCharacter::GetSingleton()->baseProcess->GetWeaponBone();
 	}
 #endif
 	
@@ -866,11 +624,15 @@ bool NVSEPlugin_Load(const NVSEInterface* nvse)
 
 	//g_eventManagerInterface->SetNativeEventHandler("OnActorEquip", OnActorEquipEventHandler);
 
-	NVSEDataInterface* nvseData = (NVSEDataInterface*)nvse->QueryInterface(kInterface_Data);
-	CaptureLambdaVars = (_CaptureLambdaVars)nvseData->GetFunc(NVSEDataInterface::kNVSEData_LambdaSaveVariableList);
-	UncaptureLambdaVars = (_UncaptureLambdaVars)nvseData->GetFunc(NVSEDataInterface::kNVSEData_LambdaUnsaveVariableList);
+	g_nvseDataInterface = (NVSEDataInterface*)nvse->QueryInterface(kInterface_Data);
+	CaptureLambdaVars = (_CaptureLambdaVars)g_nvseDataInterface->GetFunc(NVSEDataInterface::kNVSEData_LambdaSaveVariableList);
+	UncaptureLambdaVars = (_UncaptureLambdaVars)g_nvseDataInterface->GetFunc(NVSEDataInterface::kNVSEData_LambdaUnsaveVariableList);
 
 	ApplyHooks();
 	Events::RegisterEvents();
+	DebugTools::InstallAssertHook();
+	DebugTools::StartCommandPipe();
+	DebugTools::StartBackgroundMode();
+	DebugTools::StartTestGame();
 	return true;
 }

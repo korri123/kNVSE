@@ -34,9 +34,17 @@ namespace sv
 
     inline bool equals_ci(std::string_view left, std::string_view right)
     {
-        if (left.size() != right.size())
-            return false;
-        return _stricmp(left.data(), right.data()) == 0;
+        // Views need not be null terminated, so compare exactly their characters.
+        return left.size() == right.size() && _strnicmp(left.data(), right.data(), left.size()) == 0;
+    }
+
+    // Returns the view without leading and trailing spaces and tabs.
+    inline std::string_view trim(std::string_view text)
+    {
+        const auto first = text.find_first_not_of(" \t");
+        if (first == std::string_view::npos)
+            return {};
+        return text.substr(first, text.find_last_not_of(" \t") - first + 1);
     }
 
     inline bool contains_ci(std::string_view left, std::string_view right)

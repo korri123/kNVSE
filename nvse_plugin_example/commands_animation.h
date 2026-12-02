@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <optional>
@@ -18,27 +19,15 @@
 #include "string_view_util.h"
 #include "utility.h"
 #include "bethesda/bethesda_types.h"
+#include "anim_overrides.h"
+#include "actor_overrides.h"
+#include "ammo_keys.h"
+#include "burst_fire.h"
+#include "timed_execution.h"
 
 extern std::span<AnimGroupInfo> g_animGroupInfos;
 using FormID = UInt32;
 using GroupID = UInt16;
-
-struct BurstFireData
-{
-	bool firstPerson = false;
-	NiPointer<BSAnimGroupSequence> anim;
-	std::size_t index;
-	std::vector<NiTextKey*> hitKeys;
-	float timePassed;
-	bool shouldEject = false;
-	float lastNiTime = -FLT_MAX;
-	UInt32 actorId = 0;
-	std::vector<NiTextKey*> ejectKeys;
-	std::size_t ejectIdx = 0;
-	bool reloading = false;
-};
-
-extern std::list<BurstFireData> g_burstFireQueue;
 
 enum class POVSwitchState
 {
@@ -62,7 +51,7 @@ struct Sounds
 	static bool IsSoundFile(const std::string_view fileName)
 	{
 		const auto fileExt = sv::get_file_extension(fileName);
-		return fileExt == ".wav" || fileExt == ".ogg";
+		return sv::equals_ci(fileExt, ".wav") || sv::equals_ci(fileExt, ".ogg");
 	}
 	
 	Sounds(std::string_view path, bool is3D)
@@ -110,7 +99,7 @@ struct Sounds
 		const auto line = GetTextAfterColon(key);
 		if (line.empty())
 			return std::nullopt;
-		const auto is3D = animData != g_thePlayer->firstPersonAnimData;
+		const auto is3D = animData != PlayerCharacter::GetSingleton()->firstPersonAnimData;
 		auto result = Sounds(line, is3D);
 		if (result.failed)
 			return std::nullopt;
@@ -118,192 +107,72 @@ struct Sounds
 	}
 };
 
-template <typename T>
-class TimedExecution
-{
-public:
-
-	class Context
-	{
-	public:
-		float lastTime = 0;
-		TimedExecution* execution = nullptr;
-		size_t index = 0;
-
-		explicit Context(TimedExecution<T>* execution)
-			: execution(execution)
-		{
-		}
-
-		bool Exists() { return execution != nullptr; }
-
-		Context() : execution(nullptr) {}
-
-		template <typename F>
-		void Update(float time, AnimData* animData, F&& f)
-		{
-			if (!execution || execution->items.empty())
-				return;
-			const auto fLastTime = this->lastTime;
-			this->lastTime = time;
-			if (time - fLastTime < -0.01f)
-				index = 0;
-			if (index >= execution->items.size())
-				return;
-			while (index < execution->items.size())
-			{
-				auto& [item, nextTime] = execution->items.at(index);
-				if (time >= nextTime)
-				{
-					f(item);
-					++index;
-				}
-				else
-				{
-					break;
-				}
-			}
-		}
-		
-		template <typename F>
-		void UpdateLegacy(float time, AnimData* animData, F&& f)
-		{
-			if (!execution || execution->items.empty())
-				return;
-			const auto lastTime = this->lastTime;
-			this->lastTime = time;
-			if (index >= execution->items.size())
-			{
-				if (time - lastTime < -0.01f)
-					// looping anim
-						index = 0;
-				else
-					return;
-			}
-			while (index < execution->items.size())
-			{
-				auto& [item, nextTime] = execution->items.at(index);
-				if (time >= nextTime)
-				{
-					f(item);
-					++index;
-				}
-				else
-				{
-					break;
-				}
-			}
-		}
-	};
-
-	std::vector<std::pair<T, float>> items;
-	bool init = false;
-
-	template <typename F2>
-	TimedExecution(const std::span<NiTextKey>& keys, F2&& f2)
-	{
-		for (auto& key : keys)
-		{
-			T t;
-			if (f2(key.m_kText.CStr(), t))
-				items.emplace_back(t, key.m_fTime);
-		}
-		init = true;
-	}
-
-
-	TimedExecution() = default;
-
-	Context CreateContext(float fStartTime = 0.0f)
-	{
-		auto context = Context(this);
-		for (auto& item : items)
-		{
-			if (fStartTime > item.second)
-				++context.index;
-			else break;
-		}
-		context.lastTime = fStartTime;
-		return context;
-	}
-};
-
+// One play of a sequence whose keys kNVSE acts on (TextKeys::Table), or that a script started: kept in g_timeTrackedAnims
+// and updated every frame on the main thread (HandleCustomTextKeys) until the play ends.
 struct AnimTime
 {
+	// Who plays the sequence, which decides when the play ends (besides the sequence becoming inactive and the actor
+	// going away)
+	enum class Player : UInt8
+	{
+		// The engine's anim groups, or kNVSE in their place: until another sequence takes the section
+		Group,
+		// ActivateAnim: until it is inactive
+		Script,
+		// PlayAnimationPath, not looping: until its end key, then deactivated
+		ScriptToEnd,
+		// An additive played over a reference group (AdditiveManager): until the group leaves the weapon section, an
+		// attack loop also on releasing attack or running out of ammo; then deactivated
+		AdditiveOverlay,
+	};
+
 	UInt32 actorId = 0;
+	// The Animation the sequence plays on. The entry is released with it (Animation::~Animation).
+	AnimData* animData = nullptr;
 	NiPointer<BSAnimGroupSequence> anim = nullptr;
-	float lastNiTime = -FLT_MAX;
-	bool respectEndKey = false;
 	bool firstPerson = false;
+	Player player = Player::Group;
+	// AdditiveOverlay: the group it plays over
+	FullAnimGroupID referenceAnimGroupId = 0xFFFF;
+	// The KF is listed in sLegacyAnimTimePaths: its time is the Animation's, not the sequence's
+	bool useLegacyTime = false;
+
+	// Where this play is in the KF's timed keys
 	TimedExecution<Script*>::Context scriptLines;
 	TimedExecution<Script*>::Context scriptCalls;
-	std::optional<TimedExecution<Sounds>> soundPathsBase;
-	TimedExecution<Sounds>::Context soundPaths;
+	TimedExecution<UInt32>::Context soundKeys;
+	// The sounds of the KF's SoundPath keys for this play, by TextKeys::Table::soundPaths index (a folder picks its file
+	// when the play starts)
+	std::vector<Sounds> sounds;
+	// loadAmmo / unloadAmmo keys (AmmoKeys); they act only if ammoKeysAct
+	TimedExecution<AmmoKeys::Key>::Context ammoKeys;
+	bool ammoKeysAct = false;
+	TimedExecution<BurstFire::Key>::Context burstKeys;
+	BurstFire::State burst;
+
 	bool allowAttack = false;
 	float allowAttackTime = INVALID_TIME;
-
-	using TimedCallbacks = TimedExecution<std::function<void()>>;
-	std::optional<TimedCallbacks> callbacksBase;
-	TimedCallbacks::Context callbacks;
-
+	// True if the sequence has spawn:/despawn: keys (SpawnKeys, in its SequenceExtraData).
+	bool hasSpawnKeys = false;
 	bool hasCustomAnimGroups = false;
 	std::set<std::pair<Script*, std::string>> cleanUpScripts;
-	bool trackEndTime = false;
-	bool endIfSequenceTypeChanges = true;
-	bool useLegacyTime = false;
-	bool isOverlayAdditiveAnim = false;
-	FullAnimGroupID referenceAnimGroupId = 0xFFFF;
 
+	// The player's 1st person sequence with a respectEndKey key
+	bool respectEndKey = false;
 	struct RespectEndKeyData
 	{
-		POVSwitchState povState = POVSwitchState::NotSet;
-		BSAnimGroupSequence* anim3rdCounterpart = nullptr;
+		// The player's 3rd person sequence whose times this animation takes in 1st person (RespectEndKey).
+		NiPointer<BSAnimGroupSequence> anim3rdCounterpart;
 	};
 	RespectEndKeyData respectEndKeyData;
 
-	AnimData* GetAnimData(Actor* actor) const
-	{
-		if (!actor || !actor->baseProcess)
-			return nullptr;
-		if (firstPerson)
-			return g_thePlayer->firstPersonAnimData;
-		return actor->baseProcess->GetAnimData();
-	}
-
-	bool IsPlayer() const
-	{
-		return actorId == g_thePlayer->refID;
-	}
-
-	explicit AnimTime(Actor* actor, BSAnimGroupSequence* anim)
-		: actorId(actor->refID), anim(anim)
+	explicit AnimTime(Actor* actor, AnimData* animData, BSAnimGroupSequence* anim)
+		: actorId(actor->refID), animData(animData), anim(anim), firstPerson(animData == PlayerCharacter::GetSingleton()->firstPersonAnimData)
 	{
 	}
 
+	// Deactivates the sequence if this play started it and owns it to its end (ScriptToEnd, AdditiveOverlay)
 	~AnimTime();
-};
-
-struct SavedAnimsTime
-{
-	Script* conditionScript = nullptr;
-	UInt16 groupId = 0;
-	UInt32 actorId = 0;
-	AnimData* animData = nullptr;
-
-	friend auto operator<=>(const SavedAnimsTime& lhs, const SavedAnimsTime& rhs) = default;
-};
-
-struct AnimPath
-{
-	std::string_view path;
-	bool partialReload = false;
-	bool isStartAnim = false;
-	bool isAmmoSwap = false;
-};
-
-enum class FolderConditionType
-{
-	None, Male, Female, Mod1, Mod2, Mod3, Hurt, Human, Max=Human
 };
 
 enum AnimKeyTypes
@@ -323,120 +192,8 @@ enum AnimKeyTypes
 };
 
 using GameAnimMap = NiTPointerMap<AnimSequenceBase*>;
-
-struct SavedAnims
-{
-	std::vector<std::unique_ptr<AnimPath>> anims; // inludes all random variants, or ordered variants, or in case reloads normal and partial reload animations
-	std::unordered_set<NiPointer<BSAnimGroupSequence>> linkedSequences;
-	bool hasOrder = false;
-	bool loaded = false;
-	std::function<bool(const Actor*)> folderCondition;
-	FolderConditionType folderConditionType = FolderConditionType::None;
-	LambdaVariableContext conditionScript = nullptr;
-	std::string_view conditionScriptText;
-	bool pollCondition = false;
-	bool matchBaseGroupId = false;
-	bool hasStartAnim = false;
-	bool hasPartialReload = false;
-	bool hasAmmoSwap = false;
-	bool disabled = false;
-	std::string_view additiveAnimPath;
-	
-	SavedAnims() = default;
-
-	bool ContainsAnim(const BSAnimGroupSequence* anim) const
-	{
-		return ra::find_if(anims, _L(auto& a, a->path.data() == anim->m_kName.CStr())) != anims.end();
-	}
-
-	bool MatchesConditions(const Actor* actor) const
-	{
-		if (!folderCondition)
-			return true;
-		return folderCondition(actor);
-	}
-
-	void Load()
-	{
-		if (!conditionScript && !conditionScriptText.empty())
-			conditionScript = CompileConditionScript(conditionScriptText);
-
-		for (const auto& anim : anims)
-		{
-			const auto fileStem = sv::get_file_stem(anim->path);
-			if (!hasOrder && sv::contains_ci(fileStem, "_order_"))
-				hasOrder = true;
-			if (!anim->partialReload && sv::contains_ci(fileStem, "_partial"))
-			{
-				anim->partialReload = true;
-				hasPartialReload = true;
-			}
-			if (!anim->isStartAnim && sv::contains_ci(fileStem, "_start"))
-			{
-				anim->isStartAnim = true;
-				hasStartAnim = true;
-			}
-			if (!anim->isAmmoSwap && sv::contains_ci(fileStem, "_ammo_swap"))
-			{
-				anim->isAmmoSwap = true;
-				hasAmmoSwap = true;
-			}
-		}
-		if (hasOrder)
-			std::ranges::sort(anims, [&](const auto& a, const auto& b) {return a->path < b->path; });
-		loaded = true;
-	}
-};
-
-struct AnimStacks
-{
-	std::vector<std::unique_ptr<SavedAnims>> anims;
-};
-
-// Per ref ID there is a stack of animation variants per group ID
-class AnimOverrideStruct
-{
-public:
-	std::unordered_map<FullAnimGroupID, AnimStacks> stacks;
-};
-
-using AnimOverrideMap = std::unordered_map<FormID, AnimOverrideStruct>;
-
-struct BurstState
-{
-	int index = 0;
-	BurstState() = default;
-};
-
-struct JSONAnimContext
-{
-	std::string condition;
-	bool pollCondition = false;
-	bool matchBaseGroupId = false;
-#if _DEBUG
-	std::string conditionScriptText;
-#endif
-	void Reset()
-	{
-		condition.clear();
-		pollCondition = false;
-		matchBaseGroupId = false;
-#if _DEBUG
-		conditionScriptText.clear();
-#endif
-	}
-
-	JSONAnimContext() { Reset(); }
-};
-
 using TimeTrackedAnimsMap = std::unordered_map<BSAnimGroupSequence*, std::unique_ptr<AnimTime>>;
 extern TimeTrackedAnimsMap g_timeTrackedAnims;
-void EraseTimeTrackedAnim(BSAnimGroupSequence* anim);
-
-using TimeTrackedGroupsKey = std::pair<SavedAnims*, AnimData*>;
-using TimeTrackedGroupsPair = std::pair<const TimeTrackedGroupsKey, std::unique_ptr<SavedAnimsTime>>;
-using TimeTrackedGroupsMap = std::unordered_map<TimeTrackedGroupsKey, std::unique_ptr<SavedAnimsTime>, pair_hash, pair_equal>;
-extern TimeTrackedGroupsMap g_timeTrackedGroups;
 
 #define THISCALL(address, returnType, ...) reinterpret_cast<returnType(__thiscall*)(__VA_ARGS__)>(address)
 #define _CDECL(address, returnType, ...) reinterpret_cast<returnType(__cdecl*)(__VA_ARGS__)>(address)
@@ -451,9 +208,6 @@ namespace GameFuncs
 	inline auto* BSAnimGroupSequence_Init = reinterpret_cast<void(__thiscall*)(BSAnimGroupSequence*, TESAnimGroup*, BSAnimGroupSequence*)>(0x4EE9F0);
 	inline auto* KFModel_Init = reinterpret_cast<void(__thiscall*)(KFModel * alloc, const char* filePath, char* bsStream)>(0x43B640);
 	inline auto* GetFilePtr = reinterpret_cast<BSFile * (__cdecl*)(const char* path, int const_0, int const_negative_1, int const_1)>(0xAFDF20); // add Meshes in front!
-	inline auto* BSStream_SetFileAndName = reinterpret_cast<bool(__thiscall*)(char* bsStreamBuf, const char* fileName, BSFile*)>(0xC3A8A0);
-	inline auto* BSStream_Init = reinterpret_cast<char* (__thiscall*)(char* bsStream)>(0x43CFD0);
-	inline auto* BSStream_Clear = THISCALL(0x43D090, void, void*);
 	inline auto* GetAnims = reinterpret_cast<tList<char>*(__thiscall*)(TESObjectREFR*, int)>(0x566970);
 	inline auto* LoadAnimation = reinterpret_cast<bool(__thiscall*)(AnimData*, KFModel*, bool)>(0x490500);
 	inline auto* TransitionToSequence = reinterpret_cast<BSAnimGroupSequence * (__thiscall*)(AnimData*, BSAnimGroupSequence*, int, int)>(0x4949A0);
@@ -493,33 +247,8 @@ namespace GameFuncs
 
 void HandleOnAnimDataDelete(AnimData* animData);
 
-
-class AnimationResult
-{
-public:
-	SavedAnims* animBundle;
-	AnimationResult(SavedAnims* animBundle): animBundle(animBundle)
-	{
-	}
-};
-
-struct BSAnimationContext
-{
-	NiPointer<BSAnimGroupSequence> anim;
-	AnimSequenceBase* base;
-
-	BSAnimationContext(BSAnimGroupSequence* anim, AnimSequenceBase* base): anim(anim), base(base)
-	{
-	}
-};
-
-std::optional<BSAnimationContext> LoadCustomAnimation(std::string_view path, AnimData* animData);
-std::optional<BSAnimationContext> LoadCustomAnimation(SavedAnims& animBundle, UInt16 groupId, AnimData* animData);
-BSAnimGroupSequence* LoadAnimationPath(const AnimationResult& result, AnimData* animData, UInt16 groupId);
 float GetDefaultBlendTime(const BSAnimGroupSequence* destSequence, const BSAnimGroupSequence* sourceSequence);
 float GetDefaultBlendOutTime(const BSAnimGroupSequence* destSequence);
-
-std::optional<AnimationResult> GetActorAnimation(FullAnimGroupID animGroupId, AnimData* animData);
 
 static ParamInfo kParams_SetWeaponAnimationPath[] =
 {
@@ -582,62 +311,25 @@ DEFINE_COMMAND_PLUGIN(kNVSETest, "", false, 0, nullptr);
 
 #endif
 
-struct AnimOverrideData
-{
-	std::string_view path;
-	UInt32 identifier{};
-	bool enable{};
-	std::unordered_set<UInt16> groupIdFillSet;
-	std::string_view conditionScriptText;
-	Script* conditionScript{};
-	bool pollCondition{};
-	bool matchBaseGroupId{};
-};
-
-bool OverrideModIndexAnimation(AnimOverrideData& data, bool firstPerson);
-bool OverrideFormAnimation(AnimOverrideData& data, bool firstPerson);
-
 float GetTimePassed(AnimData* animData, UInt8 animGroupID);
 
 BSAnimGroupSequence* GetGameAnimation(AnimData* animData, UInt16 groupID);
-AnimTime* HandleExtraOperations(AnimData* animData, BSAnimGroupSequence* anim, bool createIfNoKeys = false);
+// A sequence starts playing on the Animation (any caller that starts one, and after its time was set): acts on the
+// keys of its KF that act at the start, and tracks the play (AnimTime) if keys act later or a script started it
+// (player other than Group). Returns the play's AnimTime, nullptr if it is not tracked.
+AnimTime* HandleExtraOperations(AnimData* animData, BSAnimGroupSequence* anim, AnimTime::Player player = AnimTime::Player::Group);
 float GetAnimMult(const AnimData* animData, UInt8 animGroupID);
 bool IsAnimGroupReload(AnimGroupID animGroupId);
 bool IsAnimGroupReload(UInt8 animGroupId);
 bool IsAnimGroupMovement(AnimGroupID animGroupId);
 bool IsAnimGroupMovement(UInt8 animGroupId);
 
-bool WeaponHasNthMod(Decoding::ContChangesEntry* weaponInfo, TESObjectWEAP* weap, UInt32 mod);
-
+// Returns the KF as a sequence of the Animation: the one it already has under that name, otherwise the KF loaded as an
+// override animation (Overrides::Load).
 BSAnimGroupSequence* FindOrLoadAnim(AnimData* animData, const char* path);
-
-int GetWeaponInfoClipSize(Actor* actor);
-
-struct ReloadKey
-{
-	FormID actorId;
-	auto operator<=>(const ReloadKey& other) const = default;
-};
-
-enum class ReloadType
-{
-	NonPartial, Partial, AmmoSwap
-};
-
-struct ReloadHandler
-{
-	bool isLoopingReload = false;
-	ReloadType reloadType = ReloadType::NonPartial;
-};
-
-namespace OnReloadHandler
-{
-	ReloadType GetLastReloadForActor(Actor* actor);
-	void SetDidReload(Actor* actor, ReloadType reloadType = ReloadType::NonPartial);
-	void Update();
-}
-
-AnimPath* GetAnimPath(SavedAnims& animResult, UInt16 groupId, AnimData* animData);
+// Returns the full ID of the anim group a KF is of, from its file name or else its contents. Returns
+// Overrides::kInvalidGroupId if neither identifies it.
+UInt16 GetAnimGroupId(std::string_view path);
 
 void HandleGarbageCollection();
 
@@ -652,26 +344,21 @@ UInt16 GetNearestGroupID(AnimData* animData, AnimGroupID animGroupId);
 float GetIniFloat(UInt32 addr);
 NiControllerSequence::InterpArrayItem* FindAnimInterp(BSAnimGroupSequence* anim, const char* interpName);
 
+// True if this thread caches the results of condition scripts for the frame (CallFunction).
 extern thread_local bool g_isThreadCacheEnabled;
-
-template <typename Key, typename Value, typename Hash = pair_hash, typename Equal = pair_equal>
-using ResultCache = std::unordered_map<Key, Value, Hash, Equal>;
-
-using AnimationResultKey = std::pair<UInt32, AnimData*>;
-using AnimationResultValue = std::optional<AnimationResult>;
-using AnimationResultCache = ResultCache<const AnimationResultKey, AnimationResultValue>;
-extern thread_local AnimationResultCache g_animationResultCache;
-
-using AnimPathKey = std::pair<SavedAnims*, AnimData*>;
-using AnimPathCache = ResultCache<const AnimPathKey, AnimPath*>;
-
-extern thread_local AnimPathCache g_animPathFrameCache;
 
 std::string_view GetBaseAnimGroupName(std::string_view name);
 
 AnimGroupID GroupNameToId(std::string_view name);
+// The group for a name cut at its first '_', the way KFModel::InitSequence names a sequence.
+AnimGroupID SimpleGroupNameToId(std::string_view name);
 
 extern std::recursive_mutex g_animTimeMutex;
+
+// kNVSEReset: registers the override files again (sets registered by scripts are dropped) and re-reads every KF from
+// disk when it next plays. The player's animations restart if an override was playing. Main thread, and only while the
+// other threads are not picking animations (console, menus).
+void ReloadOverrideFiles();
 
 extern "C" { 
 	__declspec(dllexport) void PluginOverrideFormAnimation(const TESForm* form, const char* path, bool firstPerson, bool enable, Script* conditionScript, bool pollCondition);

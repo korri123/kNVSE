@@ -4,6 +4,7 @@
 #include "commands_animation.h"
 #include "GameRTTI.h"
 #include "NiObjects.h"
+#include "settings.h"
 
 extern bool g_startedAnimation;
 extern BSAnimGroupSequence* g_lastLoopSequence;
@@ -12,28 +13,6 @@ void ApplyHooks();
 BSAnimGroupSequence* GetAnimByFullGroupID(AnimData* animData, UInt16 groupId);
 BSAnimGroupSequence* GetAnimByGroupID(AnimData* animData, AnimGroupID ani);
 void ApplyDestFrame(NiControllerSequence* sequence, float destFrame);
-
-struct PluginINISettings
-{
-    bool fixSpineBlendBug = true;
-    bool fixAttackISTransition = true;
-    bool fixBlendSamePriority = false;
-    bool fixLoopingReloadStart = false;
-    bool disableFirstPersonTurningAnims = false;
-    bool fixEndKeyTimeShorterThanStopTime = false;
-    bool fixWrongAKeyInRespectEndKeyAnim = false;
-    bool fixWrongPrnKey = false;
-    bool fixWrongAnimName = false;
-    bool fixMissingPrnKey = false;
-    bool fixReloadStartAllowReloadTweak = false;
-    bool blendSmoothing = true;
-    bool poseInterpolators = false;
-    float blendSmoothingRate = 0.075f;
-
-    bool fixDeactivateControllerManagers = true;
-    std::vector<std::string> legacyAnimTimePaths;
-};
-extern PluginINISettings g_pluginSettings;
 
 struct PluginGlobalData
 {
@@ -45,10 +24,19 @@ extern thread_local PluginGlobalData g_globals;
 
 namespace LoopingReloadPauseFix
 {
-    extern std::unordered_set<std::string_view> g_reloadStartBlendFixes;
+    // Registers the name of a sequence that has a blendToReloadLoop text key.
+    void Add(std::string_view sequenceName);
 }
 
 void WriteDelayedHooks();
+
+namespace AllowAttackKey
+{
+    // Returns true if the actor's attack would start now if attack were pressed. Mirrors the checks in
+    // PlayerCharacter::Update and Actor::FiresWeapon, including the allowAttack/interruptLoop text keys and Stewie's
+    // Tweaks bFireWhileAiming.
+    bool CanFireWeapon(Actor* actor);
+}
 
 inline float GetDefaultBlendTime()
 {

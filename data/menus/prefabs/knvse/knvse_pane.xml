@@ -1,0 +1,126 @@
+<!-- A list of kNVSE's menu (knvse_menu.xml), framed as the lists of the container menu: a headline and a footer whose
+ends fade towards each other (the game's line.xml and vertical_fade_line.xml). Both lines leave a gap from x 18 on
+(_head_gap, _foot_gap wide) for what the menu puts there: text from x 28 on, 10 from the lines as a row's text is
+from its box. Between them the tile the rows are added to, and a scroll bar from the game's parts: its arrows scroll,
+the code places the marker and moves the list as the mouse drags it, a click on the track beside it moves the list a
+page -->
+<locus> &true; </locus>
+<target> &true; </target>
+<_head_gap> 0 </_head_gap>
+<_foot_gap> 0 </_foot_gap>
+
+<image name="HeadLeft">
+	<include src="vertical_fade_line.xml"/>
+	<height> 40 </height>
+</image>
+<image name="HeadStart">
+	<include src="line.xml"/>
+	<_length> 18 </_length>
+</image>
+<image name="HeadLine">
+	<include src="line.xml"/>
+	<x> <copy> 18 </copy> <add src="parent()" trait="_head_gap"/> </x>
+	<_length> <copy src="parent()" trait="width"/> <sub src="me()" trait="x"/> </_length>
+</image>
+<image name="HeadRight">
+	<include src="vertical_fade_line.xml"/>
+	<height> 40 </height>
+	<_x> <copy src="parent()" trait="width"/> <sub src="me()" trait="width"/> </_x>
+</image>
+
+<image name="FootLeft">
+	<include src="vertical_fade_line.xml"/>
+	<_bottom_to_top> &true; </_bottom_to_top>
+	<height> 40 </height>
+	<_y> <copy src="parent()" trait="height"/> </_y>
+</image>
+<image name="FootStart">
+	<include src="line.xml"/>
+	<_length> 18 </_length>
+	<y> <copy src="parent()" trait="height"/> <sub src="me()" trait="height"/> </y>
+</image>
+<image name="FootLine">
+	<include src="line.xml"/>
+	<x> <copy> 18 </copy> <add src="parent()" trait="_foot_gap"/> </x>
+	<y> <copy src="parent()" trait="height"/> <sub src="me()" trait="height"/> </y>
+	<_length> <copy src="parent()" trait="width"/> <sub src="me()" trait="x"/> </_length>
+</image>
+<image name="FootRight">
+	<include src="vertical_fade_line.xml"/>
+	<_bottom_to_top> &true; </_bottom_to_top>
+	<height> 40 </height>
+	<_x> <copy src="parent()" trait="width"/> <sub src="me()" trait="width"/> </_x>
+	<_y> <copy src="parent()" trait="height"/> </_y>
+</image>
+
+<rect name="Rows">
+	<locus> &true; </locus>
+	<x> 10 </x>
+	<y> 40 </y>
+	<width> <copy src="parent()" trait="width"/> <sub> 50 </sub> </width>
+	<!-- its last row ends above what the footer has -->
+	<height> <copy src="parent()" trait="height"/> <sub> 72 </sub> </height>
+</rect>
+
+<rect name="Scroll">
+	<locus> &true; </locus>
+	<x> <copy src="parent()" trait="width"/> <sub> 34 </sub> </x>
+	<y> <copy src="sibling(Rows)" trait="y"/> </y>
+	<width> 24 </width>
+	<height> <copy src="sibling(Rows)" trait="height"/> </height>
+
+	<!-- the ids are the code's; none may be 110 to 112, which the game has a use for -->
+	<image name="Up">
+		<id> 105 </id>
+		<target> &true; </target>
+		<filename> arrow_up.dds </filename>
+		<texatlas> Interface\InterfaceShared.tai </texatlas>
+		<width> 24 </width>
+		<height> 12 </height>
+		<alpha> <copy> 128 </copy> <add> <copy src="me()" trait="mouseover"/> <mul> 127 </mul> </add> </alpha>
+	</image>
+	<!-- the track above and below the marker, as the game's scroll bars have it -->
+	<hotrect name="PageUp">
+		<id> 108 </id>
+		<target> &true; </target>
+		<y> <copy src="sibling(Up)" trait="height"/> </y>
+		<width> 24 </width>
+		<height> <copy src="sibling(Marker)" trait="y"/> <sub src="me()" trait="y"/> </height>
+	</hotrect>
+	<hotrect name="PageDown">
+		<id> 109 </id>
+		<target> &true; </target>
+		<y> <copy src="sibling(Marker)" trait="y"/> <add src="sibling(Marker)" trait="height"/> </y>
+		<width> 24 </width>
+		<height> <copy src="sibling(Down)" trait="y"/> <sub src="me()" trait="y"/> </height>
+	</hotrect>
+	<!-- dragged as the game's scroll bars' markers are: while the mouse holds it the game sets dragy (the cursor in
+	this tile's parent), dragoffsety (where on the marker it was pressed) and dragstarty (-1 again on release). As
+	wide as the bar, which is easier to get hold of than its 6 units -->
+	<hotrect name="Marker">
+		<locus> &true; </locus>
+		<id> 107 </id>
+		<target> &true; </target>
+		<draggable> &true; </draggable>
+		<dragstarty> -1 </dragstarty>
+		<width> 24 </width>
+		<height> 32 </height>
+		<image name="Bar">
+			<filename> vert_marker.dds </filename>
+			<texatlas> Interface\InterfaceShared.tai </texatlas>
+			<x> 9 </x>
+			<width> 6 </width>
+			<height> <copy src="parent()" trait="height"/> </height>
+		</image>
+	</hotrect>
+	<image name="Down">
+		<id> 106 </id>
+		<target> &true; </target>
+		<filename> arrow_down.dds </filename>
+		<texatlas> Interface\InterfaceShared.tai </texatlas>
+		<y> <copy src="parent()" trait="height"/> <sub src="me()" trait="height"/> </y>
+		<width> 24 </width>
+		<height> 12 </height>
+		<alpha> <copy> 128 </copy> <add> <copy src="me()" trait="mouseover"/> <mul> 127 </mul> </add> </alpha>
+	</image>
+</rect>

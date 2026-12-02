@@ -230,7 +230,7 @@ namespace Decoding
 		MagicTarget* magicTarget1BC;	// 1BC
 		AnimData* animData;			// 1C0
 		BSAnimGroupSequence* weaponSequence[3];	// 1C4
-		float angle1D0;
+		float aimChaseLookAngle;	// 1D0 radians added to Actor::GetLooking for the aim up/down weights; decays in UpdateAimSequences
 		float time1D4;
 		UInt8 byte1D8;
 		UInt8 isUsingAutomaticWeapon;
@@ -1063,7 +1063,13 @@ public:
 namespace FileFinder
 {
 	ScopedList<char> FindFiles(const char* path, const char* renameDirectory, ARCHIVE_TYPE archiveType);
+	// FileFinder::Locate in Data and the archives of the type, as the game looks for meshes: dataPath "Data\\Meshes\\..."
+	bool Exists(const char* dataPath, ARCHIVE_TYPE archiveType);
 }
+
+// A mesh path relative to Data\Meshes (what ModelLoader takes), lower case with backslashes, from one that may start
+// with "Data\" or "Meshes\"
+std::string NormalizeMeshPath(std::string_view path);
 
 class BSWin32Audio
 {
@@ -1190,7 +1196,7 @@ namespace AnimGroup
 		if (groupID >= kAnimGroup_AttackLoop && groupID <= kAnimGroup_AttackLoopISDown)
 			return true;
 		const auto* info = GetGroupInfo(groupID);
-		return info->keyType >= 5 && info->keyType <= 9;
+		return info->actionType >= kAnimGroupActionType_Attack && info->actionType <= kAnimGroupActionType_AttackSpin;
 	}
 
 	inline bool IsAttackIS(AnimGroupID groupID)
@@ -1241,13 +1247,6 @@ public:
 	UInt32 creatorThreadID;
 	bool bIsInitialized;
 	UInt8 gap2D[3];
-};
-
-struct BSSemaphore
-{
-	UInt32 uiCount;
-	HANDLE hSemaphore;
-	UInt32 uiMaxCount;
 };
 
 class BSLinearTaskThread : public BSThread

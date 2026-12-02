@@ -1,0 +1,667 @@
+#include "movement_transitions.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+#include "class_vtbls.h"
+#include "commands_animation.h"
+#include "hooks.h"
+#include "movement_blend_fixes.h"
+#include "SafeWrite.h"
+
+namespace
+{
+	// Progress (fraction of its length) at which a playing stop animation makes the actor count as standing. Walking
+	// again after that starts with the start animation instead of blending back to the walk.
+	constexpr float kStandingProgress = 0.5f;
+
+	bool IsEnabled()
+	{
+		return g_pluginSettings.blendSmoothing && g_pluginSettings.movementTransitions;
+	}
+
+	using TransitionAnims::IsGait;
+
+	bool IsGait(const BSAnimGroupSequence* sequence)
+	{
+		return sequence && sequence->animGroup && IsGait(sequence->animGroup->groupID);
+	}
+
+	// Returns whether the start or stop animation may play on the skeleton. On the player's 3rd person skeleton in
+	// 1st person it needs an allowFirstPerson text key: the view shows the 1st person skeleton, but the player moves by
+	// the 3rd person root motion while only that skeleton plays a start or stop animation
+	// (FirstPersonMovementGroupHook), so a clip without the key would move the camera through a start or stop the arms
+	// don't show.
+	bool IsAllowed(const AnimData* animData, const BSAnimGroupSequence* sequence)
+	{
+		auto* player = PlayerCharacter::GetSingleton();
+		if (animData->actor != player || animData == player->firstPersonAnimData || player->IsThirdPerson())
+			return true;
+		const static NiFixedString kKey = "allowFirstPerson";
+		return sequence->m_spTextKeys && sequence->m_spTextKeys->FindFirstByName(kKey);
+	}
+
+	// Picks one of the set's start animations at random that may play on the skeleton (IsAllowed)
+	BSAnimGroupSequence* PickStart(AnimData* animData, SavedAnims& set)
+	{
+		auto paths = TransitionAnims::GetPaths(set, TransitionKind::Start);
+		while (!paths.empty())
+		{
+			const auto index = GetRandomUInt(paths.size());
+			auto* sequence = Overrides::Load(set, *paths[index], animData).sequence;
+			if (sequence && IsAllowed(animData, sequence))
+				return sequence;
+			paths.erase(paths.begin() + index);
+		}
+		return nullptr;
+	}
+
+	// Start and stop animations, and what blends with them in the movement section, play at fMoveSpeed (RunClock), so
+	// blends into and out of them take their ease time in animation time. Converts that time to real time.
+	float ToRealTime(const AnimData* animData, float fAnimTime)
+	{
+		const float fSpeed = animData->movementSpeedMult;
+		return fSpeed > 0.0f && std::isfinite(fSpeed) ? fAnimTime / fSpeed : fAnimTime;
+	}
+
+	// Marks the sequence and plays it in the movement section under groupId (the group the engine picked, which it
+	// keeps testing the section against), cross fading from what plays there. Returns false if it could not start.
+	bool Play(AnimData* animData, BSAnimGroupSequence* sequence, UInt16 groupId, TransitionKind kind)
+	{
+		auto* extraData = SequenceExtraDatas::GetOrCreate(sequence);
+		if (!extraData)
+			return false;
+		extraData->transition = kind;
+		extraData->bAimTransition = false;
+		HandleExtraOperations(animData, sequence);
+		MovementBlendFixes::PlayMovementAnim(animData, sequence, ToRealTime(animData, sequence->GetEaseInTime()));
+		if (sequence->m_eState == NiControllerSequence::INACTIVE)
+			return false;
+		animData->groupIDs[kSequence_Movement] = groupId;
+		return true;
+	}
+
+	float GetWeight(const NiControllerSequence* sequence)
+	{
+		switch (sequence->m_eState)
+		{
+		case NiControllerSequence::INACTIVE:
+			return 0.0f;
+		case NiControllerSequence::EASEIN:
+		case NiControllerSequence::EASEOUT:
+			return sequence->m_fSeqWeight * sequence->GetEaseSpinner();
+		default:
+			return sequence->m_fSeqWeight;
+		}
+	}
+
+	// Returns how far the sequence has played, from 0 to 1. A sequence started over has the times of its previous play
+	// until its first update sets m_fOffset.
+	float GetProgress(const NiControllerSequence* sequence)
+	{
+		const float fLength = sequence->m_fEndKeyTime - sequence->m_fBeginKeyTime;
+		if (sequence->m_fOffset == -NI_INFINITY || sequence->m_fLastScaledTime == -NI_INFINITY || fLength <= 0.0f)
+			return 0.0f;
+		return std::clamp((sequence->m_fLastScaledTime - sequence->m_fBeginKeyTime) / fLength, 0.0f, 1.0f);
+	}
+
+	bool IsStopNearlyDone(const NiControllerSequence* sequence)
+	{
+		return MovementTransitions::Of(sequence) == TransitionKind::Stop && GetProgress(sequence) >= kStandingProgress;
+	}
+
+	// Returns true if walking or running would start from standing: the movement section is empty, turning in place or
+	// most of the way through a stop animation, and no walk or run (or start or stop animation) still fading out has
+	// most of the legs (e.g. stopping and walking on at once, or landing from a jump)
+	bool IsStanding(AnimData* animData)
+	{
+		if (const auto* current = animData->animSequence[kSequence_Movement])
+		{
+			const bool bTurning = current->animGroup && current->animGroup->IsTurning();
+			if (!bTurning && !IsStopNearlyDone(current))
+				return false;
+		}
+		for (auto* sequence : animData->controllerManager->m_kActiveSequences)
+		{
+			const auto* bsSequence = static_cast<const BSAnimGroupSequence*>(sequence);
+			if (!bsSequence || NOT_TYPE(bsSequence, BSAnimGroupSequence) || !IsGait(bsSequence) || IsStopNearlyDone(bsSequence))
+				continue;
+			if (GetWeight(bsSequence) >= 0.5f)
+				return false;
+		}
+		return true;
+	}
+
+	bool HasActiveTransition(NiControllerManager* manager)
+	{
+		if (!manager)
+			return false;
+		for (const auto* sequence : manager->m_kActiveSequences)
+		{
+			if (sequence && MovementTransitions::Of(sequence) != TransitionKind::None)
+				return true;
+		}
+		return false;
+	}
+
+	// Returns the walk or run the actor is in most. On a stick release the run hands over to a walk for a few frames
+	// before the stop, while it still has the legs.
+	BSAnimGroupSequence* GetMainGait(AnimData* animData)
+	{
+		BSAnimGroupSequence* result = nullptr;
+		float fResultWeight = 0.0f;
+		for (auto* sequence : animData->controllerManager->m_kActiveSequences)
+		{
+			auto* bsSequence = static_cast<BSAnimGroupSequence*>(sequence);
+			if (!bsSequence || NOT_TYPE(bsSequence, BSAnimGroupSequence) || !IsGait(bsSequence))
+				continue;
+			const float fWeight = GetWeight(bsSequence);
+			if (!result || fWeight > fResultWeight)
+			{
+				result = bsSequence;
+				fResultWeight = fWeight;
+			}
+		}
+		return result;
+	}
+
+	// Animation::BlendOut of the movement section in Actor::PickAnimations, for a group picked in another section
+	// (idle). Plays the stop animation of the walk or run instead and returns true, or returns false to blend out as
+	// the engine does.
+	// Player only: an NPC is told to stop where its path ends and its movement is dropped from then on
+	// (ActorMover::SetCurrentFrameMoveModeAndDelta while Animation::ShouldBeMoving), so a stop animation started there
+	// could only step in place. NPCs start theirs before they get there (StartArrival).
+	bool PlayStop(AnimData* animData)
+	{
+		auto* current = animData->animSequence[kSequence_Movement];
+		if (animData->actor != PlayerCharacter::GetSingleton() || !IsGait(current) || animData->noBlend120)
+			return false;
+		const auto currentTransition = MovementTransitions::Of(current);
+		// Already stopping (the GetState hook keeps it), or released while the start animation was still blending in
+		if (currentTransition == TransitionKind::Stop || (currentTransition == TransitionKind::Start && current->m_eState == NiControllerSequence::EASEIN))
+			return false;
+		auto* gait = GetMainGait(animData);
+		if (!gait)
+			return false;
+		const UInt16 groupId = gait == current ? animData->groupIDs[kSequence_Movement] : gait->animGroup->groupID;
+		if (!IsGait(groupId))
+			return false;
+		auto* set = TransitionAnims::FindSet(animData, groupId, TransitionKind::Stop);
+		if (!set)
+			return false;
+		const auto paths = TransitionAnims::GetPaths(*set, TransitionKind::Stop);
+		if (paths.empty())
+			return false;
+
+		// Picks the stop whose first frame has the feet where they are (stops on the left or right foot)
+		BSAnimGroupSequence* stop = nullptr;
+		float fBestMismatch = NI_INFINITY;
+		std::vector<BSAnimGroupSequence*> unmatched;
+		for (const auto* path : paths)
+		{
+			auto* sequence = Overrides::Load(*set, *path, animData).sequence;
+			if (!sequence || !IsAllowed(animData, sequence))
+				continue;
+			const float fMismatch = MovementBlendFixes::GetStrideMismatch(animData, sequence, sequence->m_fBeginKeyTime);
+			if (std::isnan(fMismatch))
+				unmatched.push_back(sequence);
+			else if (fMismatch < fBestMismatch)
+			{
+				stop = sequence;
+				fBestMismatch = fMismatch;
+			}
+		}
+		if (!stop && !unmatched.empty())
+			stop = unmatched[GetRandomUInt(unmatched.size())];
+		if (!stop || !Play(animData, stop, groupId, TransitionKind::Stop))
+			return false;
+		animData->queuedGroupIDs[kSequence_Movement] = 0xFF;
+		return true;
+	}
+
+	void __fastcall BlendOutMovementHook(AnimData* animData, void*, eAnimSequence sequenceId, bool bChar)
+	{
+		if (sequenceId == kSequence_Movement && IsEnabled() && PlayStop(animData))
+			return;
+		animData->BlendOut(sequenceId, bChar);
+	}
+
+	// NPC arrivals. NPCs move by the root motion of their animations (Animation::GetDelta in Actor::GetMovementDelta,
+	// 0x8B7100) and are steered along their path by DetailedActorPathHandler::Update (0x9E0A00). They stop once they
+	// are within the goal radius of the path's last node (DetailedActorPathHandler 0x9E8000; a soft radius goes on to
+	// 5 units). The stop animation starts where its root motion still reaches that point (partway through when the
+	// point is nearer than its whole motion), and its root motion is scaled to land there (WarpArrivalHook). Starting
+	// a stop on arrival would carry the NPC its whole length past the stop point.
+	constexpr float kSoftGoalRadius = 5.0f;
+	// How far past the stop point the stop animation aims, so the engine's check passes before its motion runs out
+	constexpr float kArrivalOvershoot = 3.0f;
+	// Root motion scale range. Beyond it the feet would visibly slide.
+	constexpr float kMinWarp = 0.6f;
+	constexpr float kMaxWarp = 1.5f;
+	// How far short of the stop point an NPC may be when its stop animation's motion runs out (slowed by turns or
+	// other actors) and still be stopped there. Farther away, it walks on.
+	constexpr float kArrivalSlack = 16.0f;
+	// How much farther the stop point may get from one update to the next before the stop counts as cancelled (the goal
+	// moved on, e.g. following or a new path)
+	constexpr float kGoalMovedDistance = 2.0f;
+
+	struct Arrival
+	{
+		enum class State
+		{
+			None, // Not heading for the end of a path
+			Moving,
+			Arrived, // Stopping or stopped at the path's end (the engine drops the movement), or turning to face its goal
+		};
+		State state = State::None;
+		float fDistance = NAN; // To the point where the NPC stops, while Moving
+		NiPoint3 goal; // The path's last node, while Moving
+	};
+
+	Arrival GetArrival(Actor* actor)
+	{
+		auto* mover = actor->actorMover;
+		if (!mover || mover->bPathingFailed || mover->bWaitingForPath)
+			return {};
+		if (mover->bStopMovementNextUpdate || mover->bStopCurrentMoveAnim)
+			return { Arrival::State::Arrived };
+		auto* handler = mover->pathHandler;
+		if (mover->eState != ActorMover::kState_Moving || !handler || *reinterpret_cast<UInt32*>(handler) != kVtbl_DetailedActorPathHandler)
+			return {};
+		if (handler->eState == DetailedActorPathHandler::kState_GoalReached || handler->bRotating)
+			return { Arrival::State::Arrived };
+		auto* path = handler->pathingSolution;
+		if (handler->eState != DetailedActorPathHandler::kState_Moving || handler->bWaitingForUpdate || handler->bEndUpdatePath ||
+			!path || path->bIncompletePath || !path->numCurrentNodes)
+			return {};
+		// A door the path goes on through
+		const auto* goal = path->GetLastNode();
+		if (!goal || goal->IsTeleportDoor())
+			return {};
+		// Distance along the path: to the node it heads for, then node to node
+		const UInt32 lastIndex = path->numCurrentNodes - 1;
+		const UInt32 nextIndex = (std::min)(handler->currentNodeIndex + 1, lastIndex);
+		NiPoint3 from(actor->posX, actor->posY, 0.0f);
+		float fDistance = 0.0f;
+		for (UInt32 index = nextIndex; index <= lastIndex; ++index)
+		{
+			const auto* node = index == lastIndex ? goal : path->GetNode(index);
+			if (!node)
+				return {};
+			const NiPoint3& to = node->location.location;
+			fDistance += std::hypot(to.x - from.x, to.y - from.y);
+			from = to;
+		}
+		float fStopRadius = std::sqrt(handler->fGoalRadiusSqr);
+		if (handler->pathingRequest && handler->pathingRequest->bSoftGoalRadius)
+			fStopRadius = (std::min)(fStopRadius, kSoftGoalRadius);
+		return { Arrival::State::Moving, (std::max)(fDistance - fStopRadius + kArrivalOvershoot, 0.0f), goal->location.location };
+	}
+
+	// Paths are rebuilt on the way (avoidance) and new ones can reuse a freed one's memory, so paths are told apart by goal
+	bool IsSameGoal(const NiPoint3& goal, const NiPoint3& other)
+	{
+		return std::hypot(goal.x - other.x, goal.y - other.y) <= kGoalMovedDistance;
+	}
+
+	// Returns the scale of the actor's movement: its root's (the accum root's parent)
+	float GetRootScale(const AnimData* animData)
+	{
+		const auto* root = animData->nBip01;
+		return root && root->m_pkParent ? root->m_pkParent->m_kWorld.m_fScale : 1.0f;
+	}
+
+	// The accum root's (Bip01's) track of a sequence, i.e. where the sequence moves the actor
+	class RootTrack
+	{
+	public:
+		RootTrack(AnimData* animData, const NiControllerSequence* sequence) : sequence(sequence)
+		{
+			root = animData->nBip01;
+			if (!root)
+				return;
+			if (const auto* block = sequence->GetControlledBlock(root->m_pcName))
+				interpolator = block->m_spInterpolator;
+			fScale = GetRootScale(animData);
+			if (interpolator)
+				end = At(sequence->m_fEndKeyTime);
+		}
+
+		// Interpolators are shared by every clone of a KF and cache their last evaluation time
+		~RootTrack()
+		{
+			if (interpolator)
+				interpolator->m_fLastTime = -NI_INFINITY;
+		}
+
+		RootTrack(const RootTrack&) = delete;
+		RootTrack& operator=(const RootTrack&) = delete;
+
+		explicit operator bool() const { return interpolator != nullptr; }
+
+		// Returns how far the root moves on the ground from fTime to the sequence's end
+		float DistanceToEnd(float fTime) const
+		{
+			if (!interpolator)
+				return 0.0f;
+			const NiPoint3 move = end - At(fTime);
+			return std::hypot(move.x, move.y) * fScale;
+		}
+
+		// Returns the time from which the root moves fDistance to the end, or the beginning if it moves less in total
+		float TimeAtDistanceToEnd(float fDistance) const
+		{
+			float fLow = sequence->m_fBeginKeyTime;
+			float fHigh = sequence->m_fEndKeyTime;
+			if (!interpolator || DistanceToEnd(fLow) <= fDistance)
+				return fLow;
+			for (int i = 0; i < 16; ++i)
+			{
+				const float fMid = (fLow + fHigh) * 0.5f;
+				(DistanceToEnd(fMid) > fDistance ? fLow : fHigh) = fMid;
+			}
+			return fHigh;
+		}
+
+	private:
+		NiPoint3 At(float fTime) const
+		{
+			NiQuatTransform value;
+			if (interpolator->Update(fTime, root, value) && value.IsTranslateValid())
+				return value.GetTranslate();
+			return root->m_kLocal.m_Translate;
+		}
+
+		const NiControllerSequence* sequence;
+		NiAVObject* root = nullptr;
+		NiInterpolator* interpolator = nullptr;
+		float fScale = 1.0f;
+		NiPoint3 end{};
+	};
+
+	// Starts the stop animation of an NPC's walk or run once its root motion reaches the point where the NPC stops.
+	// That is when the point is as near as the shortest stop's motion, each stop starting from where it has that much
+	// left. Of those, the stop whose pose there has the feet where they are plays. Returns true if one plays.
+	bool StartArrival(AnimData* animData)
+	{
+		const UInt16 groupId = animData->groupIDs[kSequence_Movement];
+		// Nothing to start: keeps the arrivals (path handler state, override set lookup) out of every NPC's update
+		// while no stop animation is installed
+		if (!TransitionAnims::HasGaitStops())
+			return false;
+		// Needs a walk or start animation playing on its own: one still blending moves the NPC by less than the stop's
+		// motion counts on
+		const auto* current = animData->animSequence[kSequence_Movement];
+		if (animData->noBlend120 || !IsGait(groupId) || !current || current->m_eState != NiControllerSequence::ANIMATING)
+			return false;
+		const auto arrival = GetArrival(animData->actor);
+		if (arrival.state != Arrival::State::Moving)
+			return false;
+		auto* set = TransitionAnims::FindSet(animData, groupId, TransitionKind::Stop);
+		if (!set)
+			return false;
+		const auto paths = TransitionAnims::GetPaths(*set, TransitionKind::Stop);
+		if (paths.empty())
+			return false;
+
+		// Runs every update while walking: computes what each has left (the whole motion is cached) before sampling
+		std::vector<BSAnimGroupSequence*> sequences;
+		for (const auto* path : paths)
+		{
+			auto* sequence = Overrides::Load(*set, *path, animData).sequence;
+			auto* extraData = sequence ? SequenceExtraDatas::GetOrCreate(sequence) : nullptr;
+			if (!extraData)
+				continue;
+			// Once per approach: after one was cancelled (the NPC fell behind its motion) the NPC walks on to the end
+			if (IsSameGoal(extraData->arrivalGoal, arrival.goal) && arrival.fDistance <= extraData->fArrivalDistance + kGoalMovedDistance)
+				return false;
+			float fLeft;
+			if (sequence->m_eState == NiControllerSequence::INACTIVE)
+			{
+				if (std::isnan(extraData->fRootDistance))
+				{
+					const RootTrack track(animData, sequence);
+					extraData->fRootDistance = track ? track.DistanceToEnd(sequence->m_fBeginKeyTime) / GetRootScale(animData) : 0.0f;
+				}
+				fLeft = extraData->fRootDistance * GetRootScale(animData);
+			}
+			else
+			{
+				const RootTrack track(animData, sequence);
+				fLeft = track ? track.DistanceToEnd(sequence->GetSequenceTime()) : 0.0f;
+			}
+			// No root motion: not usable as a stop
+			if (fLeft <= 0.0f)
+				continue;
+			if (arrival.fDistance > fLeft)
+				return false;
+			sequences.push_back(sequence);
+		}
+
+		if (sequences.empty())
+			return false;
+
+		struct Candidate
+		{
+			BSAnimGroupSequence* sequence;
+			float fTime;
+			bool bStartOver;
+			float fMismatch; // Of the legs' pose at fTime; infinite if it can't be measured
+		};
+		std::vector<Candidate> candidates;
+		for (auto* sequence : sequences)
+		{
+			const RootTrack track(animData, sequence);
+			// One still easing out (the NPC walked on from it) eases back in where it is, because moving its clock
+			// would move the root, and the NPC with it, by as much at once
+			const bool bStartOver = sequence->m_eState == NiControllerSequence::INACTIVE;
+			const float fTime = bStartOver ? track.TimeAtDistanceToEnd(arrival.fDistance) : sequence->GetSequenceTime();
+			const float fMismatch = MovementBlendFixes::GetStrideMismatch(animData, sequence, fTime);
+			candidates.push_back({ sequence, fTime, bStartOver, std::isnan(fMismatch) ? NI_INFINITY : fMismatch });
+		}
+		const auto& stop = *std::ranges::min_element(candidates, {}, &Candidate::fMismatch);
+		auto* sequence = stop.sequence;
+		if (!Play(animData, sequence, groupId, TransitionKind::Stop))
+			return false;
+		if (stop.bStartOver && stop.fTime > sequence->m_fBeginKeyTime)
+		{
+			// Starts partway like MovementBlendFixes::PlayMovementAnim does for a gait. The last time skips the text
+			// keys before it.
+			sequence->m_fOffset = stop.fTime / sequence->m_fFrequency - animData->timePassed;
+			sequence->m_fLastScaledTime = stop.fTime;
+		}
+		if (auto* extraData = SequenceExtraDatas::Get(sequence))
+		{
+			extraData->arrivalGoal = arrival.goal;
+			extraData->fArrivalDistance = arrival.fDistance;
+		}
+		animData->queuedGroupIDs[kSequence_Movement] = 0xFF;
+		return true;
+	}
+
+	// An NPC's stop animation plays under the walk it stops while the path still moves the NPC. It is kept unless the
+	// goal moves away (following, a new path). When its motion runs out short of the stop point (turns and other actors
+	// slow NPCs down), the NPC stops there if it is near, otherwise it walks on.
+	bool KeepArrival(AnimData* animData, BSAnimGroupSequence* stop)
+	{
+		const auto arrival = GetArrival(animData->actor);
+		if (arrival.state != Arrival::State::Moving)
+			return arrival.state == Arrival::State::Arrived;
+		auto* extraData = SequenceExtraDatas::Get(stop);
+		const RootTrack track(animData, stop);
+		if (!extraData || !track || !IsSameGoal(arrival.goal, extraData->arrivalGoal) || arrival.fDistance > extraData->fArrivalDistance + kGoalMovedDistance)
+			return false;
+		extraData->fArrivalDistance = arrival.fDistance;
+		if (track.DistanceToEnd(stop->GetSequenceTime()) >= 1.0f)
+			return true;
+		if (arrival.fDistance > kArrivalSlack)
+			return false;
+		animData->actor->actorMover->StopMoving();
+		return true;
+	}
+
+	// NiControllerSequence::GetState of the section's sequence in Actor::PickAnimations (Animation at [ebp-0x4],
+	// section at [ebp-0x1C]), which decides whether the picked group is already playing. The stop animation plays under
+	// the group it stops, and walking that way again replaces it. NPCs walking a path start their stop animation from
+	// here before they arrive.
+	NiControllerSequence::AnimState __fastcall PickedGroupStateHook(BSAnimGroupSequence* sequence)
+	{
+		auto* animData = GET_CALLER_VAR(AnimData*, -0x4);
+		const bool bArrivals = IsEnabled() && animData->actor != PlayerCharacter::GetSingleton() && GET_CALLER_VAR(UInt32, -0x1C) == kSequence_Movement &&
+			sequence == animData->animSequence[kSequence_Movement];
+		if (MovementTransitions::Of(sequence) == TransitionKind::Stop)
+			return bArrivals && KeepArrival(animData, sequence) ? sequence->m_eState : NiControllerSequence::INACTIVE;
+		if (bArrivals && StartArrival(animData))
+			return animData->animSequence[kSequence_Movement]->m_eState;
+		return sequence->m_eState;
+	}
+
+	// Animation::GetDelta in Actor::GetMovementDelta: an NPC's movement along its path for this update. While its stop
+	// animation plays, the delta is scaled so the animation's root motion ends where the NPC stops.
+	bool __fastcall WarpArrivalHook(AnimData* animData, void*, NiPoint3* delta, Actor* actor, bool bRotation, bool bNoHeight)
+	{
+		const bool bResult = animData->GetDelta(delta, actor, bRotation, bNoHeight);
+		if (!bResult || !IsEnabled() || actor == PlayerCharacter::GetSingleton())
+			return bResult;
+		const auto* stop = animData->animSequence[kSequence_Movement];
+		if (MovementTransitions::Of(stop) != TransitionKind::Stop)
+			return bResult;
+		const auto arrival = GetArrival(actor);
+		const RootTrack track(animData, stop);
+		if (arrival.state != Arrival::State::Moving || !track)
+			return bResult;
+		// The delta is the root motion of the last update, which took the animation to its last time
+		const float fStep = std::hypot(delta->x, delta->y);
+		const float fLeft = fStep + track.DistanceToEnd(stop->GetSequenceTime());
+		if (fLeft > 0.01f)
+		{
+			const float fWarp = std::clamp(arrival.fDistance / fLeft, kMinWarp, kMaxWarp);
+			delta->x *= fWarp;
+			delta->y *= fWarp;
+		}
+		return bResult;
+	}
+
+	// Animation::ShouldBeMoving in ActorMover::SetCurrentFrameMoveModeAndDelta. Once the path has ended, the NPC's
+	// movement is dropped while the walk still plays (bStopCurrentMoveAnim) and Actor::UpdateMovement moves the NPC by
+	// the animation's root motion. The rest of a stop animation moves it the little it aimed past the stop point
+	// (kArrivalOvershoot) instead of stepping in place.
+	bool __fastcall ArrivedShouldBeMovingHook(AnimData* animData)
+	{
+		if (IsEnabled() && MovementTransitions::Of(animData->animSequence[kSequence_Movement]) == TransitionKind::Stop)
+			return false;
+		return animData->ShouldBeMoving();
+	}
+
+	// NiControllerSequence::GetState of the movement sequence in Animation::Update. While it eases in (or is TRANSDEST)
+	// the engine moves the actor at the group's average speed instead of by the accum root. While a start or stop
+	// animation plays or fades, the actor moves by the root motion of what blends in the movement section.
+	NiControllerSequence::AnimState __fastcall RootMotionStateHook(const NiControllerSequence* sequence)
+	{
+		const auto eState = sequence->m_eState;
+		if ((eState == NiControllerSequence::EASEIN || eState == NiControllerSequence::TRANSDEST) && IsEnabled() && HasActiveTransition(sequence->m_pkOwner))
+			return NiControllerSequence::ANIMATING;
+		return eState;
+	}
+
+	// Animation::GetGroup of the movement section of the 1st person skeleton in PlayerMover::Update. In 1st person the
+	// player moves by the 1st person skeleton's movement when it plays the same group as the 3rd person one, otherwise
+	// by the 3rd person one's. A start or stop animation only plays on skeletons that have one, and the other
+	// skeleton's movement section is meanwhile empty or on another group (after a stop: blended out, movement dropped).
+	// So the player moves by the 1st person skeleton while it plays one, and by the 3rd person one while only that does
+	UInt16 __fastcall FirstPersonMovementGroupHook(AnimData* animData, void*, eAnimSequence sequenceId)
+	{
+		const UInt16 groupId = animData->groupIDs[sequenceId];
+		if (sequenceId != kSequence_Movement)
+			return groupId;
+		auto* player = PlayerCharacter::GetSingleton();
+		const auto* thirdPerson = player->baseProcess ? player->baseProcess->GetAnimData() : nullptr;
+		if (!thirdPerson || thirdPerson == animData)
+			return groupId;
+		if (MovementTransitions::Of(animData->animSequence[kSequence_Movement]) != TransitionKind::None)
+			return thirdPerson->groupIDs[kSequence_Movement];
+		if (MovementTransitions::Of(thirdPerson->animSequence[kSequence_Movement]) != TransitionKind::None)
+			return 0xFFFF;
+		return groupId;
+	}
+}
+
+TransitionKind MovementTransitions::Of(const NiControllerSequence* sequence)
+{
+	if (!sequence)
+		return TransitionKind::None;
+	const auto* extraData = SequenceExtraDatas::Get(sequence);
+	return extraData && !extraData->bAimTransition ? extraData->transition : TransitionKind::None;
+}
+
+BSAnimGroupSequence* MovementTransitions::PlayMovementAnim(AnimData* animData, BSAnimGroupSequence* destAnim, UInt16 groupId)
+{
+	if (IsEnabled() && IsGait(groupId) && IsStanding(animData))
+	{
+		if (auto* set = TransitionAnims::FindSet(animData, groupId, TransitionKind::Start))
+		{
+			auto* start = PickStart(animData, *set);
+			if (start && Play(animData, start, groupId, TransitionKind::Start))
+			{
+				// At its End key Animation::Update starts the queued group, the walk or run (or blends out the section
+				// when the actor no longer moves)
+				animData->queuedGroupIDs[kSequence_Movement] = groupId;
+				animData->queuedGroupSequenceStates[kSequence_Movement] = static_cast<UInt32>(-1);
+				return start;
+			}
+		}
+	}
+	// The walk or run that a start or stop animation continues with
+	if (IsEnabled() && Of(animData->animSequence[kSequence_Movement]) != TransitionKind::None)
+		return MovementBlendFixes::PlayMovementAnim(animData, destAnim, ToRealTime(animData, destAnim->GetEaseInTime()));
+	return MovementBlendFixes::PlayMovementAnim(animData, destAnim);
+}
+
+bool MovementTransitions::ContinuesStart(const AnimData* animData, UInt16 groupId)
+{
+	return animData->groupIDs[kSequence_Movement] == groupId && Of(animData->animSequence[kSequence_Movement]) == TransitionKind::Start;
+}
+
+// Animation::Update runs a section's clock at the group's speed (fMoveSpeed for movement groups) only for the current
+// sequence, and only while it is ANIMATING. Start and stop animations move the actor by root motion through their
+// blends (RootMotionStateHook), so everything blending in the movement section runs at fMoveSpeed while one plays or
+// fades. Otherwise the actor would slow to the animations' authored speed during every blend.
+bool MovementTransitions::RunClock(AnimData* animData, NiControllerSequence* sequence, float fStep)
+{
+	if (!IsEnabled() || sequence != animData->animSequence[kSequence_Movement] || !HasActiveTransition(sequence->m_pkOwner))
+		return false;
+	const float fExtraTime = fStep * (animData->movementSpeedMult - 1.0f);
+	for (auto* other : sequence->m_pkOwner->m_kActiveSequences)
+	{
+		auto* bsSequence = static_cast<BSAnimGroupSequence*>(other);
+		if (!bsSequence || bsSequence == sequence || NOT_TYPE(bsSequence, BSAnimGroupSequence) || !IsGait(bsSequence))
+			continue;
+		if (bsSequence->m_eState == NiControllerSequence::EASEOUT && !bsSequence->m_pkPartnerSequence && bsSequence->m_fOffset != -NI_INFINITY)
+			bsSequence->m_fOffset += fExtraTime;
+	}
+	return sequence->m_eState == NiControllerSequence::EASEIN;
+}
+
+void MovementTransitions::WriteHooks()
+{
+	// Animation::BlendOut of the movement section in Actor::PickAnimations (3rd person and NPCs, then the player's 1st
+	// person skeleton)
+	WriteRelCall(0x897735, BlendOutMovementHook);
+	WriteRelCall(0x89775B, BlendOutMovementHook);
+	// PlayerMover::Update
+	WriteRelCall(0x9E9EB4, FirstPersonMovementGroupHook);
+	// Actor::GetMovementDelta
+	WriteRelCall(0x8B72F4, WarpArrivalHook);
+	WriteRelCall(0x8B730A, WarpArrivalHook);
+	// ActorMover::SetCurrentFrameMoveModeAndDelta
+	WriteRelCall(0x9DDDD6, ArrivedShouldBeMovingHook);
+}
+
+void MovementTransitions::WriteDelayedHooks()
+{
+	// Actor::PickAnimations
+	WriteRelCall(0x897265, PickedGroupStateHook);
+	// Animation::Update
+	WriteRelCall(0x492E13, RootMotionStateHook);
+}

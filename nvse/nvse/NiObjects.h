@@ -70,8 +70,8 @@ public:
 	/*094*/virtual void		Unk_25(UInt32 arg1);
 	/*098*/virtual void		Unk_26(UInt32 arg1);
 	/*09C*/virtual NiAVObject* GetObjectByName(const NiFixedString& objName);
-	/*0A0*/virtual void		Unk_28(UInt32 arg1, UInt32 arg2, UInt32 arg3);
-	/*0A4*/virtual void		Unk_29(void* updParams, UInt32 arg2);
+	/*0A0*/virtual void		SetSelectiveUpdateFlags(bool& bSelectiveUpdate, BOOL bSelectiveUpdateTransforms, bool& bRigid);
+	/*0A4*/virtual void		UpdateDownwardPass(NiUpdateData& updateData, UInt32 flags);
 	/*0A8*/virtual void		Unk_2A(UInt32 arg1, UInt32 arg2);
 	/*0AC*/virtual void		Unk_2B(UInt32 arg1, UInt32 arg2);
 	/*0B0*/virtual void		Unk_2C(UInt32 arg1);
@@ -342,6 +342,8 @@ public:
 class NiNode : public NiAVObject
 {
 public:
+	CREATE_OBJECT(NiNode, 0xA5F030);
+
 	/*0DC*/virtual void		AddObject(NiAVObject* object, bool arg2);
 	/*0E0*/virtual void		AddObjectAt(UInt32 index, NiAVObject* object);
 	/*0E4*/virtual void		RemoveObject2(NiAVObject* toRemove, NiAVObject** arg2);
@@ -383,6 +385,39 @@ public:
 		ThisStdCall(0x4F05C0, this, object);
 	}
 };
+
+// C4
+class NiGeometry : public NiAVObject
+{
+public:
+	NIRTTI_ADDRESS(0x11F4ACC)
+
+	UInt8			m_kPropertyState[0x1C];	// 09C NiPropertyState
+	NiGeometryData*	m_spModelData;			// 0B8
+	NiObject*		m_spSkinInstance;		// 0BC
+	NiObject*		m_spShader;				// 0C0
+};
+STATIC_ASSERT(sizeof(NiGeometry) == 0xC4);
+
+// NiTriShape, NiTriStrips
+class NiTriBasedGeom : public NiGeometry
+{
+public:
+	NIRTTI_ADDRESS(0x11F5B70)
+};
+
+// The vertex fields
+class NiGeometryData : public NiObject
+{
+public:
+	UInt16		m_usVertices;	// 08
+	UInt16		m_usID;			// 0A
+	UInt16		m_usDataFlags;	// 0C
+	UInt16		m_usDirtyFlags;	// 0E
+	NiSphere	m_kBound;		// 10
+	NiPoint3*	m_pkVertex;		// 20 model space; null once released after the upload to the renderer
+};
+STATIC_ASSERT(offsetof(NiGeometryData, m_pkVertex) == 0x20);
 
 #if 0
 
@@ -685,42 +720,11 @@ public:
 };
 
 // C0
-class NiGeometry : public NiAVObject
-{
-public:
-	NiGeometry();
-	~NiGeometry();
-
-	virtual void	Render(NiRenderer * arg);
-	virtual void	Unk_22(NiRenderer * arg);
-	virtual void	SetGeomData(NiObject * obj);
-	virtual void	Unk_24(void);		// geomData->Unk_15()
-	virtual void	Unk_25(NiRenderer * arg);
-
-	NiPropertyState			* unk0AC;	// 0AC
-	NiDynamicEffectState	* unk0B0;	// 0B0
-	NiGeometryData			* geomData;	// 0B4
-	NiObject				* skinData;	// 0B8
-	NiObject				* shader;	// 0BC
-};
-
-// C0
 class NiLines : public NiGeometry
 {
 public:
 	NiLines();
 	~NiLines();
-};
-
-// C0
-class NiTriBasedGeom : public NiGeometry
-{
-public:
-	NiTriBasedGeom();
-	~NiTriBasedGeom();
-
-	// use this API for SUPER MAX SPEED
-	virtual void	GetTri(UInt32 idx, NiVector3 ** a, NiVector3 ** b, NiVector3 ** c) = 0;
 };
 
 // C0

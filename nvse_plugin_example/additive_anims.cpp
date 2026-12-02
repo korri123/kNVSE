@@ -25,6 +25,17 @@ namespace
             return nullptr;
         return &kExtraItem->additiveMetadata;
     }
+
+    // The multiplier SetAnimAdditiveInterpsWeightMult gave the sequence's interpolator, 1 if none
+    float GetWeightMult(const NiControllerSequence* sequence, const NiInterpolator* interpolator)
+    {
+        const auto* sequenceExtraData = SequenceExtraDatas::Get(sequence);
+        if (!sequenceExtraData)
+            return 1.0f;
+        const auto& mults = sequenceExtraData->additiveWeightMults;
+        const auto iter = std::ranges::find(mults, interpolator, &std::pair<const NiInterpolator*, float>::first);
+        return iter != mults.end() ? iter->second : 1.0f;
+    }
 }
 
 void AdditiveManager::MarkInterpolatorsAsAdditive(const NiControllerSequence* additiveSequence)
@@ -63,7 +74,7 @@ void AdditiveManager::AddReferencePoseTransforms(NiControllerSequence* additiveS
         if (!additiveInterp)
             continue;
         
-        NiAVObject* targetNode = owner->GetTarget(refBlock.m_spInterpCtlr, idTag);
+        NiAVObject* targetNode = owner->GetTarget(refBlock, idTag);
         if (!targetNode)
             continue;
 
@@ -79,9 +90,9 @@ void AdditiveManager::AddReferencePoseTransforms(NiControllerSequence* additiveS
 
             auto& extraInterpItem = extraData->GetOrCreateItem(additiveInterp);
             extraInterpItem.isAdditive = true;
-            extraInterpItem.sequence = additiveSequence;
             extraInterpItem.additiveMetadata.refTransform = refTransform;
             extraInterpItem.additiveMetadata.ignorePriorities = ignorePriorities;
+            extraInterpItem.additiveMetadata.weightMultiplier = GetWeightMult(additiveSequence, additiveInterp);
         }
     }
 }
@@ -94,21 +105,16 @@ void AdditiveManager::InitAdditiveSequence(AnimData* animData, NiControllerSeque
         .referenceTimePoint = timePoint,
         .ignorePriorities = ignorePriorities,
         .controllerManager = animData->controllerManager,
-        .firstPerson = animData == g_thePlayer->firstPersonAnimData
+        .firstPerson = animData == PlayerCharacter::GetSingleton()->firstPersonAnimData
     };
 
     auto* sequenceExtraData = SequenceExtraDatas::GetOrCreate(additiveSequence);
+    if (!sequenceExtraData)
+        return; // The sequence was removed from its manager (kNVSE's anim cache can still hold it), so it can't be activated
 
-    if (sequenceExtraData->additiveMetadata)
-    {
-        if (metadata == *sequenceExtraData->additiveMetadata)
-            return;
-        *sequenceExtraData->additiveMetadata = metadata;
-    }
-    else
-    {
-        sequenceExtraData->additiveMetadata = std::make_unique<AdditiveSequenceMetadata>(metadata);
-    }
+    if (sequenceExtraData->additiveMetadata == metadata)
+        return;
+    sequenceExtraData->additiveMetadata = metadata;
 }
 
 void AdditiveManager::PlayManagedAdditiveAnim(AnimData* animData, BSAnimGroupSequence* referenceAnim, BSAnimGroupSequence* additiveAnim)
@@ -128,12 +134,8 @@ void AdditiveManager::PlayManagedAdditiveAnim(AnimData* animData, BSAnimGroupSeq
         easeInTime = GetDefaultBlendTime(additiveAnim, referenceAnim);
     if (additiveAnim->Activate(0, true, additiveAnim->m_fSeqWeight, easeInTime, nullptr, false))
     {
-        if (auto* animTime = HandleExtraOperations(animData, additiveAnim, true))
-        {
-            animTime->endIfSequenceTypeChanges = false;
-            animTime->isOverlayAdditiveAnim = true;
+        if (auto* animTime = HandleExtraOperations(animData, additiveAnim, AnimTime::Player::AdditiveOverlay))
             animTime->referenceAnimGroupId = referenceAnim->animGroup->groupID;
-        }
     }
 }
 
@@ -142,16 +144,7 @@ bool AdditiveManager::IsAdditiveSequence(const NiControllerSequence* sequence)
     auto* sequenceExtraData = SequenceExtraDatas::Get(sequence);
     if (!sequenceExtraData)
         return false;
-    return sequenceExtraData->additiveMetadata != nullptr;
-}
-
-void AdditiveManager::RemoveAdditiveTransformsFlags(NiControllerSequence* sequence)
-{
-    for (auto& item : sequence->GetControlledBlocks())
-    {
-        if (item.m_pkBlendInterp)
-            item.m_pkBlendInterp->SetHasAdditiveTransforms(false);
-    }
+    return sequenceExtraData->additiveMetadata.has_value();
 }
 
 bool AdditiveManager::IsAdditiveInterpolator(kBlendInterpolatorExtraData* extraData, NiInterpolator* interpolator)
@@ -161,8 +154,17 @@ bool AdditiveManager::IsAdditiveInterpolator(kBlendInterpolatorExtraData* extraD
     return ::IsAdditiveInterpolator(extraData, interpolator);
 }
 
-void AdditiveManager::SetAdditiveInterpWeightMult(NiObjectNET* target, NiInterpolator* interpolator, float weightMult)
+void AdditiveManager::SetAdditiveInterpWeightMult(NiControllerSequence* sequence, NiObjectNET* target, NiInterpolator* interpolator, float weightMult)
 {
+    // Kept with the sequence, so that it applies whenever the sequence attaches (AddReferencePoseTransforms)
+    auto* sequenceExtraData = SequenceExtraDatas::GetOrCreate(sequence);
+    if (!sequenceExtraData)
+        return;
+    auto& mults = sequenceExtraData->additiveWeightMults;
+    if (const auto iter = std::ranges::find(mults, interpolator, &std::pair<const NiInterpolator*, float>::first); iter != mults.end())
+        iter->second = weightMult;
+    else
+        mults.emplace_back(interpolator, weightMult);
     auto* extraData = kBlendInterpolatorExtraData::GetOrCreate(target);
     if (auto* metadata = GetAdditiveInterpMetadata(extraData, interpolator); metadata)
     {
@@ -398,7 +400,7 @@ void NiControllerSequence::AttachInterpolatorsAdditive(char cPriority, SequenceE
             const auto cInterpPriority = static_cast<unsigned char>(kItem.m_ucPriority) != 0xFFui8 ? kItem.m_ucPriority : cPriority;
 
             auto& idTag = kItem.GetIDTag(this);
-            auto* target = m_pkOwner->GetTarget(kItem.m_spInterpCtlr, idTag);
+            auto* target = m_pkOwner->GetTarget(kItem, idTag);
             if (!target) 
             {
                 // hello "Ripper" from 1hmidle.kf
