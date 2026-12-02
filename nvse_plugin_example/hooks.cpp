@@ -1305,6 +1305,13 @@ void ApplyHooks()
 		if (sequenceType == kSequence_Movement) [[msvc::noinline_calls]]
 		{
 			MovementBlendFixes::TrackLastEaseOut(animData);
+			// ClearGroup copies the movement slot into animSeq100 next, and while that sequence eases out with no
+			// movement group playing, Animation::Update drops the movement delta. A forward attack started from a run
+			// lost its lunge for the run's blend out (Blend:9, 0.3 s: at a fast weapon's attack speed the whole lunge),
+			// so the attack keeps its root motion.
+			const auto* weaponAnim = animData->animSequence[kSequence_Weapon];
+			if (weaponAnim && weaponAnim->animGroup && weaponAnim->animGroup->GetBaseGroupID() == kAnimGroup_AttackForwardPower)
+				animData->animSequence[kSequence_Movement] = nullptr;
 		}
 		return result;
 	}));
