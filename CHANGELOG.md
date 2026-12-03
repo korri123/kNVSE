@@ -1,10 +1,5 @@
 # Changelog
 
-One section per release, newest first. `scripts\release-notes.ps1` takes a version's section for the GitHub release
-(as Markdown) and the Nexus Mods changelog (one entry per bullet, as plain text: backticks and link syntax are
-dropped), so write each entry as one bullet that reads well without formatting. A bullet may continue on lines
-indented by two spaces.
-
 ## 45
 
 - Fixed thrown weapons (e.g. Dead Money's throwing spears and knives) never leaving the hand in VATS
