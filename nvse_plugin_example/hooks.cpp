@@ -513,62 +513,57 @@ namespace LoopingReloadPauseFix
 		return g_reloadStartBlendFixes.contains(sequenceName);
 	}
 
-	bool __fastcall ShouldPlayAimAnim(UInt8* basePointer)
+	// Whether the engine starts the reload loop from this start: Actor::PickAnimations (0x895110) plays the loop's
+	// group once the sequence of the actor's RELOAD_LOOP action, a loop start, reaches its end, if the actor has that
+	// group. The player's action holds the third person sequence in both views.
+	bool LoopFollows(AnimData* animData, const BSAnimGroupSequence* anim)
 	{
-		const static std::unordered_set ids = { kAnimGroup_ReloadWStart, kAnimGroup_ReloadYStart, kAnimGroup_ReloadXStart, kAnimGroup_ReloadZStart };
-		const auto* anim = *reinterpret_cast<BSAnimGroupSequence**>(basePointer - 0xA0);
-		const auto queuedId = *reinterpret_cast<AnimGroupID*>(basePointer - 0x30);
-		const auto currentId = *reinterpret_cast<AnimGroupID*>(basePointer - 0x34);
-		auto* animData = *reinterpret_cast<AnimData**>(basePointer - 0x18c);
-		const auto newCondition = _L(, queuedId == 0xFF && !ids.contains(currentId));
-		const auto defaultCondition = _L(, queuedId == 0xFF);
-		if (!anim || !anim->animGroup)
-			return defaultCondition();
-		if (!Has(anim->m_kName.Str()))
-		{
-			auto* player = PlayerCharacter::GetSingleton();
-			if (IsPlayersOtherAnimData(animData) && !player->IsThirdPerson())
-			{
-				const auto seqType = GetSequenceType(anim->animGroup->GetBaseGroupID());
-				auto* cur1stPersonAnim = player->firstPersonAnimData->animSequence[seqType];
-				if (cur1stPersonAnim && Has(cur1stPersonAnim->m_kName.Str()))
-					return newCondition();
-			}
-			return defaultCondition();
-		}
-		return newCondition();
+		auto* process = animData->actor->baseProcess;
+		if (!process || process->GetCurrentAnimAction() != Decoding::kAnimAction_ReloadLoop)
+			return false;
+		const auto* actionSequence = process->GetCurrentSequence();
+		if (!actionSequence || !actionSequence->animGroup || !actionSequence->animGroup->IsLoopingReloadStart())
+			return false;
+		constexpr auto kLoopOffset = kAnimGroup_ReloadW - kAnimGroup_ReloadWStart;
+		const auto loopGroup = static_cast<AnimGroupID>(anim->animGroup->GetBaseGroupID() + kLoopOffset);
+		const auto nearestGroupId = GetNearestGroupID(animData, loopGroup);
+		return nearestGroupId != 0xFFFF && (nearestGroupId & 0xFF) == loopGroup;
 	}
 
+	// A blendToReloadLoop text key on the start (for the player's third person skeleton in first person: on the first
+	// person start)
+	bool HasKey(AnimData* animData, const BSAnimGroupSequence* anim)
+	{
+		if (Has(anim->m_kName.Str()))
+			return true;
+		auto* player = PlayerCharacter::GetSingleton();
+		if (!IsPlayersOtherAnimData(animData) || player->IsThirdPerson())
+			return false;
+		const auto* cur1stPersonAnim = player->firstPersonAnimData->animSequence[anim->animGroup->GetSequenceType()];
+		return cur1stPersonAnim && Has(cur1stPersonAnim->m_kName.Str());
+	}
+
+	// Animation::BlendOut of a section whose sequence reached its end with no group to follow (Animation::Update). At the
+	// end of a looping reload's start, BlendOut eases the start out and starts aim, and the loop replaces the aim in the
+	// same update. The start is held at its end instead, so the loop cross fades from it. The aim in between eased the
+	// start out on its own blend time (0.1 s in first person) while the loop eased in on its own (0.2 s): the .357
+	// Revolver's arms dropped toward mtidle, the bind pose. Without bFixBlendFromPose the loop starts from the aim with
+	// BlendFromPose instead, which holds it at its first frame for the blend.
+	// The start and the loop share their priority in the vanilla KFs (55 on the first person arms of 1hpreloadxstart and
+	// 1hpreloadx, 65 in third person), and Gamebryo hands a priority's bone down to the next one by its largest ease
+	// spinner, so without bBlendSmoothing their cross fade gives mtidle up to half of the arms halfway through.
+	// bFixBlendSamePriority covers that only where the idle is the interpolator's next high priority: in third person
+	// the aim up/down variants (35, weight 0 at level pitch) stay under the reload, and mtidle still took 0.49. Without
+	// bBlendSmoothing only starts with a blendToReloadLoop text key are held.
 	void __fastcall NoAimInReloadLoopHook(AnimData* animData, void*, eAnimSequence sequenceId, bool bChar)
 	{
-		auto* addrOfRetn = static_cast<UInt32*>(_AddressOfReturnAddress());
-		constexpr static std::array ids = { kAnimGroup_ReloadWStart, kAnimGroup_ReloadYStart, kAnimGroup_ReloadXStart, kAnimGroup_ReloadZStart };
-		auto* anim = animData->animSequence[sequenceId];
-
-		const auto dontEndSequence = _L(, *addrOfRetn = 0x492BF8 );
-		const auto endSequence = _L(, ThisStdCall(0x4994F0, animData, sequenceId, bChar));
-		if (!anim || !anim->animGroup || ra::find(ids, anim->animGroup->GetBaseGroupID()) == ids.end())
-		{
-			endSequence();
-			return;
-		}
-		if (Has(anim->m_kName.Str()))
-		{
-			dontEndSequence();
-			return;
-		}
-		auto* player = PlayerCharacter::GetSingleton();
-		if (IsPlayersOtherAnimData(animData) && !player->IsThirdPerson())
-		{
-			const auto seqType = anim->animGroup->GetSequenceType();
-			auto* cur1stPersonAnim = player->firstPersonAnimData->animSequence[seqType];
-			if (cur1stPersonAnim && Has(cur1stPersonAnim->m_kName.Str()))
-			{
-				dontEndSequence();
-				return;
-			}
-		}
-		endSequence();
+		const auto* anim = animData->animSequence[sequenceId];
+		const bool bHold = anim && anim->animGroup && anim->animGroup->IsLoopingReloadStart() && LoopFollows(animData, anim)
+			&& (g_pluginSettings.blendSmoothing || HasKey(animData, anim));
+		if (bHold)
+			*static_cast<UInt32*>(_AddressOfReturnAddress()) = 0x492BF8;
+		else
+			ThisStdCall(0x4994F0, animData, sequenceId, bChar);
 	}
 }
 

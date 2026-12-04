@@ -136,7 +136,7 @@ Same as [`blendCurve`](#blendcurve), but only applies when blending **out of** t
 
 ### blendToReloadLoop
 
-Place `blendToReloadLoop` in a looping reload's start animation (`ReloadWStart` through `ReloadZStart`) to prevent the engine from briefly cutting back to the aim pose between the start animation and the reload loop. For the player in 1st person, placing this key in the 1st-person reload start covers the 3rd-person skeleton as well.
+Place `blendToReloadLoop` in a looping reload's start animation (`ReloadWStart` through `ReloadZStart`) to prevent the engine from briefly cutting back to the aim pose between the start animation and the reload loop. kNVSE already does this for every looping reload while `bBlendSmoothing` is on, so the key only matters with it off. For the player in 1st person, placing this key in the 1st-person reload start covers the 3rd-person skeleton as well.
 
 ```text
 0.0: Start

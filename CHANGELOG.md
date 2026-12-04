@@ -1,5 +1,10 @@
 # Changelog
 
+## 46
+
+- Fixed looping reloads (e.g. the .357 Magnum Revolver, Cowboy Repeater) briefly going back to aiming between opening
+  the gun and loading the first round, which made the first person arms and gun drop out of view for a moment
+
 ## 45
 
 - Fixed thrown weapons (e.g. Dead Money's throwing spears and knives) never leaving the hand in VATS
