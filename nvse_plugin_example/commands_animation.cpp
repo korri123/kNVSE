@@ -12,6 +12,7 @@
 #include "GameAPI.h"
 #include "GameObjects.h"
 #include "GameRTTI.h"
+#include "GameData.h"
 #include "hooks.h"
 #include "main.h"
 #include "MemoizedMap.h"

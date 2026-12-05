@@ -20,6 +20,8 @@
 
 namespace fs = std::filesystem;
 
+extern _AdjustFormIDForMod AdjustFormIDForMod;
+
 std::string_view AddStringToPool(const std::string_view str)
 {
 	auto* handle = NiGlobalStringTable::AddString(str.data());
@@ -220,7 +222,8 @@ namespace
 				ERROR_LOG("Failed to convert " + folderName + " to a form ID");
 				continue;
 			}
-			const auto formId = (id & 0x00FFFFFF) + (mod->modIndex << 24);
+			UInt32 formId = id;
+			AdjustFormIDForMod(mod, formId);
 			const auto* form = LookupFormByID(formId);
 			if (!form)
 			{
@@ -285,7 +288,7 @@ namespace
 					if (elem.contains("priority"))
 						priority = elem["priority"].get<int>();
 					auto modName = elem.contains("mod") ? elem["mod"].get<std::string>() : "";
-					const auto* mod = !modName.empty() ? DataHandler::Get()->LookupModByName(modName.c_str()) : nullptr;
+					const auto* mod = !modName.empty() ? DataHandler::Get()->GetModByName(modName.c_str()) : nullptr;
 					if (!mod && !modName.empty())
 					{
 						LOG(FormatString("JSON %s: mod %s is not loaded, skipping folder %s", pathString.c_str(), modName.c_str(),
@@ -296,7 +299,7 @@ namespace
 					ra::replace(folder, '/', '\\');
 					// Relative to AnimGroupOverride. A path joined with one that starts at the root would resolve to the root.
 					folder.erase(0, folder.find_first_not_of('\\'));
-					std::vector<int> formIds;
+					std::vector<UInt32> formIds;
 					auto* formElem = elem.contains("form") ? &elem["form"] : nullptr;
 					if (formElem)
 					{
@@ -326,7 +329,7 @@ namespace
 						for (auto formId : formIds)
 						{
 							const auto localFormId = formId & 0x00FFFFFF;
-							formId = (mod->modIndex << 24) + localFormId;
+							AdjustFormIDForMod(mod, formId);
 							auto* form = LookupFormByID(formId);
 							if (!form)
 							{
@@ -480,7 +483,7 @@ void LoadFileAnimPaths()
 				if (HasExtension(path, L".esp") || HasExtension(path, L".esm"))
 				{
 					const auto fileName = ToAnsi(path.filename());
-					if (const auto* mod = DataHandler::Get()->LookupModByName(fileName.c_str()))
+					if (const auto* mod = DataHandler::Get()->GetModByName(fileName.c_str()))
 						LoadModAnimPaths(path, mod, cache);
 					else
 						ERROR_LOG(FormatString("Mod with name %s is not loaded!", fileName.c_str()));

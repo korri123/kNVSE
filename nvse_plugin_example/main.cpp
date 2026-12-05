@@ -68,6 +68,7 @@ NVSEDataInterface* g_nvseDataInterface = nullptr;
 
 _CaptureLambdaVars CaptureLambdaVars;
 _UncaptureLambdaVars UncaptureLambdaVars;
+_AdjustFormIDForMod AdjustFormIDForMod;
 std::vector<std::string> g_eachFrameScriptLines;
 MapHitCounters g_mapHitCounters;
 AverageTimers g_averageTimers;
@@ -627,6 +628,7 @@ bool NVSEPlugin_Load(const NVSEInterface* nvse)
 	g_nvseDataInterface = (NVSEDataInterface*)nvse->QueryInterface(kInterface_Data);
 	CaptureLambdaVars = (_CaptureLambdaVars)g_nvseDataInterface->GetFunc(NVSEDataInterface::kNVSEData_LambdaSaveVariableList);
 	UncaptureLambdaVars = (_UncaptureLambdaVars)g_nvseDataInterface->GetFunc(NVSEDataInterface::kNVSEData_LambdaUnsaveVariableList);
+	AdjustFormIDForMod = (_AdjustFormIDForMod)g_nvseDataInterface->GetFunc(NVSEDataInterface::kNVSEData_AdjustFormIDForMod);
 
 	ApplyHooks();
 	Events::RegisterEvents();

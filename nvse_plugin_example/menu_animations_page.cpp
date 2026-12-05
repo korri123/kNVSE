@@ -59,8 +59,8 @@ namespace KnvseMenu
 			{
 				if (identifier == Overrides::kEveryone)
 					return kCategoryNames[static_cast<size_t>(Category::Everyone)];
-				const char* modName = DataHandler::Get()->GetNthModName(identifier);
-				return modName ? modName : "?";
+				const ModInfo* mod = DataHandler::Get()->GetMod(identifier);
+				return mod ? mod->name : "?";
 			}
 			auto* form = LookupFormByID(identifier);
 			const char* name = form ? form->GetTheName() : nullptr;
