@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -10,11 +11,16 @@
 #include "transition_anims.h"
 
 // Per-Animation (one actor skeleton; the player has two) state for the override animations. It lives in the
-// kAnimationExtraData of the node that the Animation's controller manager animates. It needs no lock because only one
-// thread at a time picks an actor's animations:
-//  - the main thread for the player and for scripts (which run before the AI threads start),
-//  - AI linear task thread 1 for other actors,
-//  - the thread that loads an actor's 3D, before anything else sees the actor.
+// kAnimationExtraData of the node that the Animation's controller manager animates. Several threads ask about one
+// actor's animations at the same time, so every member is used under mutex:
+//  - AI linear task thread 1 picks the animations of actors other than the player, and runs combat
+//    (CombatController::UpdateLookAtTarget asks for the actor's walk speed),
+//  - AI linear task thread 2 moves the actors meanwhile (Actor::UpdateMovement asks for the walk speed too;
+//    Creature::CalculateWalkSpeed looks up the movement group, which loads its override),
+//  - the main thread picks the player's animations and runs scripts, also while the AI threads run
+//    (Main::PostSwapProcess),
+//  - the thread that loads an actor's 3D.
+// The lock is never held while a condition script runs: a script may ask about another actor's animations.
 struct ActorOverrides
 {
 	// An override KF as loaded for this Animation: its sequence (the KF's own, or a clone if another Animation already
@@ -63,6 +69,8 @@ struct ActorOverrides
 		bool hasPolled;
 	};
 
+	// Recursive: loading an override calls into the engine, which can ask about the actor's animations again.
+	std::recursive_mutex mutex;
 	AnimData* animData = nullptr;
 	// The actor's ID, recorded when the Animation was first seen. The actor of a deleted reference is freed before its
 	// Animation, so it cannot be read from the Animation later.
@@ -89,16 +97,28 @@ struct ActorOverrides
 
 	~ActorOverrides() { Release(); }
 
-	// The Animation's state, created on first use. Null if the Animation has no controller manager attached to a node.
-	static ActorOverrides* Get(AnimData* animData);
-	// Like Get, but null if nothing has created the state yet.
-	static ActorOverrides* Peek(AnimData* animData);
+	// A state with its mutex held, or no state.
+	struct Locked
+	{
+		ActorOverrides* state = nullptr;
+		std::unique_lock<std::recursive_mutex> lock;
+
+		explicit operator bool() const { return state != nullptr; }
+		ActorOverrides* operator->() const { return state; }
+	};
+
+	// The Animation's state, created on first use, locked. Empty if the Animation has no controller manager attached to
+	// a node.
+	static Locked Get(AnimData* animData);
+	// Like Get, but empty if nothing has created the state yet.
+	static Locked Peek(AnimData* animData);
 
 	// Releases everything. Called when the Animation is deleted (Overrides::OnAnimDataDelete) or its node is.
 	void Release();
 	// Like Release, but first removes the loaded sequences from the controller manager (kNVSEReset).
 	void Unload();
 
+	// The members below are called with mutex held.
 	Loaded* FindLoaded(const char* path);
 	bool HasFailed(const char* path) const;
 	// Drops what was resolved for another generation of the registry or another identity of the actor, and starts

@@ -43,8 +43,8 @@ BSAnimGroupSequence* g_lastLoopSequence = nullptr;
 // Returns and removes the sequence queued by QueueNextAnim for the group, which plays in place of the group's next animation.
 BSAnimGroupSequence* GetQueuedAnim(AnimData* animData, FullAnimGroupID animGroupId)
 {
-	auto* state = ActorOverrides::Peek(animData);
-	if (!state || state->queued.empty())
+	const auto state = ActorOverrides::Peek(animData);
+	if (!state)
 		return nullptr;
 	const auto iter = ra::find(state->queued, animGroupId, &ActorOverrides::Queued::groupId);
 	if (iter == state->queued.end())

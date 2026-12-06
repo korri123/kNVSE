@@ -285,21 +285,28 @@ namespace
 	}
 }
 
-ActorOverrides* ActorOverrides::Peek(AnimData* animData)
+ActorOverrides::Locked ActorOverrides::Peek(AnimData* animData)
 {
 	const auto* manager = animData->controllerManager;
 	if (!manager || !manager->m_pkTarget)
-		return nullptr;
+		return {};
 	auto* extraData = kAnimationExtraData::Get(manager->m_pkTarget);
-	return extraData && extraData->overrides.animData == animData ? &extraData->overrides : nullptr;
+	if (!extraData)
+		return {};
+	auto& state = extraData->overrides;
+	std::unique_lock lock(state.mutex);
+	if (state.animData != animData)
+		return {};
+	return { &state, std::move(lock) };
 }
 
-ActorOverrides* ActorOverrides::Get(AnimData* animData)
+ActorOverrides::Locked ActorOverrides::Get(AnimData* animData)
 {
 	const auto* manager = animData->controllerManager;
 	if (!manager || !manager->m_pkTarget)
-		return nullptr;
+		return {};
 	auto& state = kAnimationExtraData::GetOrCreate(manager->m_pkTarget)->overrides;
+	std::unique_lock stateLock(state.mutex);
 	if (state.animData != animData) [[unlikely]]
 	{
 		// The node had another Animation, so the stored state belongs to that Animation's controller manager.
@@ -310,11 +317,12 @@ ActorOverrides* ActorOverrides::Get(AnimData* animData)
 		std::scoped_lock lock(s_statesMutex);
 		s_states.push_back(&state);
 	}
-	return &state;
+	return { &state, std::move(stateLock) };
 }
 
 void ActorOverrides::Release()
 {
+	std::scoped_lock stateLock(mutex);
 	if (!animData)
 		return;
 	{
@@ -352,6 +360,7 @@ void ActorOverrides::Release()
 
 void ActorOverrides::Unload()
 {
+	std::scoped_lock stateLock(mutex);
 	if (!animData)
 		return;
 	auto* manager = animData->controllerManager;
@@ -509,15 +518,15 @@ SavedAnims* Overrides::Find(UInt16 groupId, AnimData* animData, TransitionKind t
 		return nullptr;
 
 	auto* actor = animData->actor;
-	auto* state = ActorOverrides::Get(animData);
-	// Copies the candidates, because a condition script may ask about the actor's animations, which can change the
-	// state's list. The copy lives on the stack for up to 128 sets (512 bytes). It is looked up several times per frame
-	// and Idle on a third person skeleton can have around 40 global conditional sets.
+	// Copies the candidates, because the condition scripts run without the state's lock, and a script may ask about the
+	// actor's animations, which can change the state's list. The copy lives on the stack for up to 128 sets (512
+	// bytes). It is looked up several times per frame and Idle on a third person skeleton can have around 40 global
+	// conditional sets.
 	constexpr size_t kInline = 128;
 	SavedAnims* inlineSets[kInline];
 	std::vector<SavedAnims*> moreSets;
 	std::span<SavedAnims* const> candidates;
-	if (state)
+	if (const auto state = ActorOverrides::Get(animData))
 	{
 		const auto memo = state->GetCandidates(actor, firstPerson, groupId);
 		if (memo.empty())
@@ -562,62 +571,78 @@ bool Overrides::Passes(SavedAnims& set, UInt16 groupId, AnimData* animData)
 	return Judge(set, animData->actor, groupId, TransitionKind::None, GetPlayingIdleFileStem(animData, groupId)) == Verdict::Plays;
 }
 
+namespace
+{
+	// Overrides::Load for a state whose lock is held.
+	Overrides::LoadedAnim LoadPath(ActorOverrides& state, std::string_view path, AnimData* animData)
+	{
+		if (auto* entry = state.FindLoaded(path.data()))
+		{
+			BSAnimGroupSequence* sequence = entry->sequence;
+			auto* manager = animData->controllerManager;
+			if (sequence->m_pkOwner == manager)
+				return { sequence, entry->base };
+			// The engine removed the sequence from the manager: Animation::AnimIdleFree removes the sequence that a
+			// special or dynamic idle played, which is this one when it replaced the idle's KF. Without an owner it would
+			// never update, and the idle playing it would never end.
+			if (!sequence->m_pkOwner && manager->AddSequence(sequence, NiFixedString(), true))
+				return { sequence, entry->base };
+			ERROR_LOG(FormatString("Failed to add anim %s back to the controller manager of actor %X", path.data(),
+				animData->actor ? animData->actor->refID : 0));
+			return {};
+		}
+		if (state.HasFailed(path.data()))
+			return {};
+		const auto created = CreateSequence(path.data(), animData);
+		if (!created)
+		{
+			state.failed.push_back(path.data());
+			return {};
+		}
+		state.loaded.push_back({ path.data(), created.sequence, created.base });
+		AnimFixes::FixWrongAKeyInRespectEndKey(animData, created.sequence);
+		return created;
+	}
+
+	Overrides::LoadedAnim LoadPath(ActorOverrides& state, const AnimPath& animPath, AnimData* animData)
+	{
+		const auto loaded = LoadPath(state, animPath.path, animData);
+		if (loaded && (animPath.isStartAnim || animPath.isStopAnim))
+			TransitionAnims::Prepare(loaded.sequence);
+		return loaded;
+	}
+}
+
 Overrides::LoadedAnim Overrides::Load(std::string_view path, AnimData* animData)
 {
-	auto* state = animData ? ActorOverrides::Get(animData) : nullptr;
-	if (!state)
-		return {};
-	if (auto* entry = state->FindLoaded(path.data()))
-	{
-		BSAnimGroupSequence* sequence = entry->sequence;
-		auto* manager = animData->controllerManager;
-		if (sequence->m_pkOwner == manager)
-			return { sequence, entry->base };
-		// The engine removed the sequence from the manager: Animation::AnimIdleFree removes the sequence that a special
-		// or dynamic idle played, which is this one when it replaced the idle's KF. Without an owner it would never
-		// update, and the idle playing it would never end.
-		if (!sequence->m_pkOwner && manager->AddSequence(sequence, NiFixedString(), true))
-			return { sequence, entry->base };
-		ERROR_LOG(FormatString("Failed to add anim %s back to the controller manager of actor %X", path.data(),
-			animData->actor ? animData->actor->refID : 0));
-		return {};
-	}
-	if (state->HasFailed(path.data()))
-		return {};
-	const auto created = CreateSequence(path.data(), animData);
-	if (!created)
-	{
-		state->failed.push_back(path.data());
-		return {};
-	}
-	state->loaded.push_back({ path.data(), created.sequence, created.base });
-	AnimFixes::FixWrongAKeyInRespectEndKey(animData, created.sequence);
-	return created;
+	const auto state = animData ? ActorOverrides::Get(animData) : ActorOverrides::Locked();
+	return state ? LoadPath(*state.state, path, animData) : LoadedAnim();
 }
 
 Overrides::LoadedAnim Overrides::Load(SavedAnims& set, const AnimPath& animPath, AnimData* animData)
 {
-	const auto loaded = Load(animPath.path, animData);
-	if (loaded && (animPath.isStartAnim || animPath.isStopAnim))
-		TransitionAnims::Prepare(loaded.sequence);
-	return loaded;
+	const auto state = ActorOverrides::Get(animData);
+	return state ? LoadPath(*state.state, animPath, animData) : LoadedAnim();
 }
 
 const AnimPath* Overrides::GetNextPath(SavedAnims& set, UInt16 groupId, AnimData* animData)
 {
-	return ChoosePath(set, groupId, animData, ActorOverrides::Get(animData)).path;
+	const auto state = ActorOverrides::Get(animData);
+	return ChoosePath(set, groupId, animData, state.state).path;
 }
 
 Overrides::LoadedAnim Overrides::LoadNext(SavedAnims& set, UInt16 groupId, AnimData* animData)
 {
-	auto* state = ActorOverrides::Get(animData);
+	const auto state = ActorOverrides::Get(animData);
+	if (!state)
+		return {};
 	// A file that does not load is skipped from then on, so the next one is chosen.
 	for (auto attempts = set.anims.size(); attempts; --attempts)
 	{
-		const auto choice = ChoosePath(set, groupId, animData, state);
+		const auto choice = ChoosePath(set, groupId, animData, state.state);
 		if (!choice.path)
 			break;
-		if (const auto loaded = Load(set, *choice.path, animData))
+		if (const auto loaded = LoadPath(*state.state, *choice.path, animData))
 			return loaded;
 	}
 	return {};
@@ -625,39 +650,44 @@ Overrides::LoadedAnim Overrides::LoadNext(SavedAnims& set, UInt16 groupId, AnimD
 
 BSAnimGroupSequence* Overrides::Play(SavedAnims& set, UInt16 groupId, AnimData* animData)
 {
-	auto* state = ActorOverrides::Get(animData);
-	for (auto attempts = set.anims.size(); attempts; --attempts)
+	LoadedAnim loaded;
+	if (const auto state = ActorOverrides::Get(animData))
 	{
-		const auto choice = ChoosePath(set, groupId, animData, state);
-		if (!choice.path)
-			break;
-		const auto loaded = Load(set, *choice.path, animData);
-		if (!loaded)
-			continue;
-		Consume(choice, groupId, state);
-		HandleExtraOperations(animData, loaded.sequence);
-		if (!set.additiveAnimPath.empty())
+		for (auto attempts = set.anims.size(); attempts && !loaded; --attempts)
 		{
-			if (auto* additiveAnim = FindOrLoadAnim(animData, set.additiveAnimPath.data()))
-				AdditiveManager::PlayManagedAdditiveAnim(animData, loaded.sequence, additiveAnim);
+			const auto choice = ChoosePath(set, groupId, animData, state.state);
+			if (!choice.path)
+				break;
+			loaded = LoadPath(*state.state, *choice.path, animData);
+			if (loaded)
+				Consume(choice, groupId, state.state);
 		}
-		return loaded.sequence;
 	}
-	return nullptr;
+	if (!loaded)
+		return nullptr;
+	HandleExtraOperations(animData, loaded.sequence);
+	if (!set.additiveAnimPath.empty())
+	{
+		if (auto* additiveAnim = FindOrLoadAnim(animData, set.additiveAnimPath.data()))
+			AdditiveManager::PlayManagedAdditiveAnim(animData, loaded.sequence, additiveAnim);
+	}
+	return loaded.sequence;
 }
 
 void Overrides::Played(AnimData* animData, const BSAnimGroupSequence* sequence)
 {
-	auto* state = ActorOverrides::Peek(animData);
+	if (!sequence->animGroup)
+		return;
+	const auto state = ActorOverrides::Peek(animData);
 	const auto* path = sequence->m_kName.CStr();
-	if (!state || !sequence->animGroup || !state->FindLoaded(path))
+	if (!state || !state->FindLoaded(path))
 		return;
 	const auto variant = std::ranges::find_if(state->variants, [&](const ActorOverrides::Variant& pending)
 	{
 		return pending.next && pending.next->path.data() == path;
 	});
 	Consume(variant != state->variants.end() ? Choice{ variant->next, &*variant, variant->nextIndex } : Choice{},
-		sequence->animGroup->groupID, state);
+		sequence->animGroup->groupID, state.state);
 }
 
 void Overrides::OnAnimDataDelete(AnimData* animData)
@@ -682,7 +712,7 @@ void Overrides::UpdatePlayerPreload()
 	{
 		if (!animData || animData->actor != player)
 			continue;
-		if (auto* state = ActorOverrides::Get(animData))
+		if (const auto state = ActorOverrides::Get(animData))
 			state->Refresh(player, animData == player->firstPersonAnimData);
 	}
 }
@@ -722,33 +752,47 @@ namespace
 
 	void PollAnimation(AnimData* animData)
 	{
-		auto* state = animData ? ActorOverrides::Peek(animData) : nullptr;
-		if (!state || state->polledPlays.empty())
+		if (!animData)
+			return;
+		// The plays are judged on a copy, because FindForGroup and Passes run condition scripts, which run without the
+		// state's lock. There is at most one play per section (OnGroupPlayed).
+		ActorOverrides::PolledPlay plays[std::size(animData->animSequence)];
+		SavedAnims* playedSets[std::size(animData->animSequence)];
+		size_t numPlays = 0;
+		ActorOverrides* state;
+		{
+			const auto locked = ActorOverrides::Peek(animData);
+			if (!locked)
+				return;
+			state = locked.state;
+			// Only while the group still plays in its section. A section keeps its last sequence after it stops.
+			std::erase_if(state->polledPlays, [&](const ActorOverrides::PolledPlay& play)
+			{
+				const auto* current = animData->animSequence[play.section];
+				return !current || !current->animGroup || (current->animGroup->groupID & 0xFF) != (play.groupId & 0xFF)
+					|| !IsPlaying(current);
+			});
+			for (const auto& play : state->polledPlays)
+			{
+				playedSets[numPlays] = play.set;
+				plays[numPlays++] = play;
+			}
+		}
+		if (!numPlays)
 			return;
 		// Played after the loop: playing a group records it again (OnGroupPlayed), which changes the list.
 		UInt16 replays[std::size(animData->animSequence)];
 		size_t numReplays = 0;
-		auto& plays = state->polledPlays;
-		for (auto iter = plays.begin(); iter != plays.end();)
+		for (auto& play : std::span(plays, numPlays))
 		{
-			auto& play = *iter;
-			// Only while the group still plays in its section. A section keeps its last sequence after it stops.
-			const auto* current = animData->animSequence[play.section];
-			const auto baseGroupId = static_cast<AnimGroupID>(play.groupId & 0xFF);
-			if (!current || !current->animGroup || (current->animGroup->groupID & 0xFF) != baseGroupId || !IsPlaying(current))
-			{
-				iter = plays.erase(iter);
-				continue;
-			}
-			++iter;
 			// A start or stop animation of the group (TransitionAnims) can come from another set than the group's own
 			// animation. The set decides which animation it continues with when it ends.
-			if (TransitionAnims::Of(current) != TransitionKind::None)
+			if (TransitionAnims::Of(animData->animSequence[play.section]) != TransitionKind::None)
 				continue;
 			// The group as the actor would play it now. It can be another variant than the one that plays: the first
 			// person skeleton plays the variant it has (1hpfastforward for a rifle, mtidle from a script's PlayGroup
 			// Idle), and an override whose condition holds now can add a more specific one.
-			const auto groupId = GetNearestGroupID(animData, baseGroupId);
+			const auto groupId = GetNearestGroupID(animData, static_cast<AnimGroupID>(play.groupId & 0xFF));
 			if (groupId == Overrides::kInvalidGroupId)
 				continue;
 			auto* now = Overrides::FindForGroup(groupId, animData);
@@ -769,6 +813,20 @@ namespace
 			play.triedGroup = groupId;
 			play.triedSet = now;
 			replays[numReplays++] = groupId;
+		}
+		{
+			// Unless the section played something else meanwhile.
+			std::scoped_lock lock(state->mutex);
+			for (size_t i = 0; i < numPlays; ++i)
+			{
+				const auto& play = plays[i];
+				const auto iter = std::ranges::find_if(state->polledPlays, [&](const ActorOverrides::PolledPlay& recorded)
+				{
+					return recorded.section == play.section && recorded.groupId == play.groupId && recorded.set == playedSets[i];
+				});
+				if (iter != state->polledPlays.end())
+					*iter = play;
+			}
 		}
 		for (size_t i = 0; i < numReplays; ++i)
 			GameFuncs::PlayAnimGroup(animData, replays[i], 1, -1, -1);
@@ -807,7 +865,10 @@ void Overrides::OnGroupPlayed(AnimData* animData, UInt16 groupId, SavedAnims* se
 	if (section >= std::size(animData->animSequence))
 		return;
 	const auto polled = pollable && HasPolledSets() && IsPolledGroup(groupId);
-	auto* state = polled ? ActorOverrides::Get(animData) : ActorOverrides::Peek(animData);
+	// Poll plays the group as the actor would play it now, which can be another variant. Looked up before taking the
+	// state's lock, because the engine's lookup runs condition scripts (Find).
+	const auto nearestGroupId = polled ? GetNearestGroupID(animData, baseGroupId) : kInvalidGroupId;
+	const auto state = polled ? ActorOverrides::Get(animData) : ActorOverrides::Peek(animData);
 	if (!state)
 		return;
 	ActorOverrides::PolledPlay play{ set, groupId, static_cast<UInt8>(section) };
@@ -828,9 +889,7 @@ void Overrides::OnGroupPlayed(AnimData* animData, UInt16 groupId, SavedAnims* se
 		return lookupGroupId != kInvalidGroupId && HasGroup(firstPerson, lookupGroupId)
 			&& state->HasPolledCandidates(animData->actor, firstPerson, lookupGroupId);
 	};
-	// Poll plays the group as the actor would play it now (GetNearestGroupID), which can be another variant.
-	if (hasPolled(groupId) || (baseGroupId != groupId && hasPolled(baseGroupId))
-		|| [&] { const auto nearest = GetNearestGroupID(animData, baseGroupId); return nearest != groupId && hasPolled(nearest); }())
+	if (hasPolled(groupId) || (baseGroupId != groupId && hasPolled(baseGroupId)) || (nearestGroupId != groupId && hasPolled(nearestGroupId)))
 		state->polledPlays.push_back(play);
 }
 
