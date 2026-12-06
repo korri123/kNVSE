@@ -1,5 +1,10 @@
 # Changelog
 
+## 47
+
+- Fixed a rare crash with animation overrides on creatures (e.g. Tale of Two Wastelands' Super Mutant Overlord), from
+  two of the game's threads looking up the same creature's animations at once
+
 ## 46
 
 - Fixed looping reloads (e.g. the .357 Magnum Revolver, Cowboy Repeater) briefly going back to aiming between opening
